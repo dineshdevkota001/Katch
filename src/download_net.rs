@@ -3,8 +3,6 @@
 use crate::net_types::ResolvedProxy;
 use crate::runtime::lock_recover;
 use gettextrs::gettext;
-use gtk4::gio;
-use gtk4::gio::prelude::*;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 #[cfg(test)]
@@ -109,11 +107,29 @@ pub(crate) fn normalize_no_proxy(patterns: &[String]) -> String {
         .join(",")
 }
 
-fn system_proxy_settings() -> Option<gio::Settings> {
-    let source = gio::SettingsSchemaSource::default()?;
-    // Probe first: Settings::new panics on missing schema, so degrade to direct there.
-    source.lookup("org.gnome.system.proxy", true)?;
-    Some(gio::Settings::new("org.gnome.system.proxy"))
+fn env_proxy_url(names: &[&str]) -> Option<String> {
+    names.iter().find_map(|name| {
+        std::env::var(name)
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    })
+}
+
+fn env_no_proxy() -> String {
+    let raw = env_proxy_url(&["no_proxy", "NO_PROXY"]).unwrap_or_default();
+    let patterns: Vec<String> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(str::to_string)
+        .collect();
+    let bypassed = normalize_no_proxy(&patterns);
+    if bypassed.is_empty() {
+        LOOPBACK_BYPASS.to_string()
+    } else {
+        bypassed
+    }
 }
 
 /// http + https proxies for one URL with bypass applied; callers differ only on failure surface.
@@ -129,86 +145,67 @@ fn http_proxies(url: &str, no_proxy_env: &str) -> Result<Vec<reqwest::Proxy>, re
         })
 }
 
-/// Proxy from desktop settings (manual mode); PAC auto unsupported by design, missing schema degrades.
+/// Proxy from environment variables (`http_proxy`/`https_proxy`/`all_proxy` and uppercase).
 fn system_proxy() -> Option<ResolvedProxy> {
-    use gtk4::gio::prelude::SettingsExt as _;
-    let s = system_proxy_settings()?;
-    if s.string("mode").as_str() != "manual" {
-        return None;
-    }
-    let ignore: Vec<String> = s
-        .strv("ignore-hosts")
-        .iter()
-        .map(|v| v.to_string())
-        .collect();
-    let bypassed = normalize_no_proxy(&ignore);
-    let no_proxy_env = if bypassed.is_empty() {
-        LOOPBACK_BYPASS.to_string()
-    } else {
-        bypassed
-    };
+    let no_proxy_env = env_no_proxy();
     let no_proxy = reqwest::NoProxy::from_string(&no_proxy_env);
-    let host = |key: &str| s.string(key).trim().to_string();
-    let port = |key: &str| s.int(key);
-    // Host-safe rule as in manual_proxy: dconf free text feeds URL construction, so reject outside host chars.
-    let valid = |h: &str, p: i32| {
-        !h.is_empty()
-            && (1..=65535).contains(&p)
-            && h.chars().all(|c| {
-                c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']')
-            })
-    };
-    // SOCKS first: one remote-resolving tunnel covers every scheme (also the Tor shape).
-    let socks = host("socks-host");
-    if valid(&socks, port("socks-port")) {
-        let url = format!("socks5h://{}:{}", socks, port("socks-port"));
-        let proxy = reqwest::Proxy::all(url.clone()).ok()?.no_proxy(no_proxy);
+    if let Some(all) = env_proxy_url(&["all_proxy", "ALL_PROXY"]) {
+        let proxy = reqwest::Proxy::all(all.clone()).ok()?.no_proxy(no_proxy);
         return Some(ResolvedProxy {
             proxies: vec![proxy],
-            cli_url: url,
+            cli_url: all,
             no_proxy_env,
         });
     }
-    let http = host("http-host");
-    let https = host("https-host");
-    if s.boolean("use-same-proxy") && valid(&http, port("http-port")) {
-        let url = format!("http://{}:{}", http, port("http-port"));
-        let proxies = http_proxies(&url, &no_proxy_env).ok()?;
-        return Some(ResolvedProxy {
-            proxies,
-            cli_url: url,
-            no_proxy_env,
-        });
-    }
-    // Split proxies: cover each scheme present; CLI gets the secure leg.
-    let mut proxies = Vec::new();
-    if valid(&http, port("http-port")) {
-        proxies.push(
-            reqwest::Proxy::http(format!("http://{}:{}", http, port("http-port")))
+    let http = env_proxy_url(&["http_proxy", "HTTP_PROXY"]);
+    let https = env_proxy_url(&["https_proxy", "HTTPS_PROXY"]);
+    match (http.as_deref(), https.as_deref()) {
+        (Some(http), Some(https)) if http == https => {
+            let proxies = http_proxies(http, &no_proxy_env).ok()?;
+            Some(ResolvedProxy {
+                proxies,
+                cli_url: http.to_string(),
+                no_proxy_env,
+            })
+        }
+        (Some(http), Some(https)) => {
+            let mut proxies = Vec::new();
+            proxies.push(
+                reqwest::Proxy::http(http)
+                    .ok()?
+                    .no_proxy(reqwest::NoProxy::from_string(&no_proxy_env)),
+            );
+            proxies.push(
+                reqwest::Proxy::https(https)
+                    .ok()?
+                    .no_proxy(reqwest::NoProxy::from_string(&no_proxy_env)),
+            );
+            Some(ResolvedProxy {
+                proxies,
+                cli_url: https.to_string(),
+                no_proxy_env,
+            })
+        }
+        (Some(http), None) => {
+            let proxies = http_proxies(http, &no_proxy_env).ok()?;
+            Some(ResolvedProxy {
+                proxies,
+                cli_url: http.to_string(),
+                no_proxy_env,
+            })
+        }
+        (None, Some(https)) => {
+            let proxy = reqwest::Proxy::https(https)
                 .ok()?
-                .no_proxy(reqwest::NoProxy::from_string(&no_proxy_env)),
-        );
+                .no_proxy(no_proxy);
+            Some(ResolvedProxy {
+                proxies: vec![proxy],
+                cli_url: https.to_string(),
+                no_proxy_env,
+            })
+        }
+        (None, None) => None,
     }
-    if valid(&https, port("https-port")) {
-        proxies.push(
-            reqwest::Proxy::https(format!("http://{}:{}", https, port("https-port")))
-                .ok()?
-                .no_proxy(reqwest::NoProxy::from_string(&no_proxy_env)),
-        );
-    }
-    if proxies.is_empty() {
-        return None;
-    }
-    let cli_url = if valid(&https, port("https-port")) {
-        format!("http://{}:{}", https, port("https-port"))
-    } else {
-        format!("http://{}:{}", http, port("http-port"))
-    };
-    Some(ResolvedProxy {
-        proxies,
-        cli_url,
-        no_proxy_env,
-    })
 }
 
 /// Manual proxy: explicit demand fails loudly (never leaks direct); unauthenticated (password would travel in cleartext argv).
@@ -1657,28 +1654,25 @@ mod tests {
         assert!(!is_local_or_private_host("internal.example.com"));
     }
 
-    /// In-memory GSettings for proxy tests; the serial suite makes the
-    /// process-global backend safe to mutate.
-    fn proxy_test_settings() -> gtk4::gio::Settings {
-        // SAFETY: single-threaded setup phase (cargo runs with --test-threads=1).
-        unsafe {
-            std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("KATCH_SCHEMA_DIR"));
-            std::env::set_var("GSETTINGS_BACKEND", "memory");
-        }
-        gtk4::gio::Settings::new(crate::APP_ID)
+    fn proxy_test_settings() -> crate::settings::AppSettings {
+        let path = std::env::temp_dir().join(format!(
+            "katch-proxy-settings-{}.json",
+            std::process::id()
+        ));
+        // SAFETY: cargo test runs this crate with --test-threads=1.
+        unsafe { std::env::set_var("KATCH_SETTINGS_FILE", &path) };
+        crate::settings::AppSettings::new()
     }
 
-    fn set_manual_proxy(s: &gtk4::gio::Settings, host: &str, port: i32) {
-        use gtk4::gio::prelude::SettingsExt as _;
-        s.set_string("proxy-mode", "manual").unwrap();
-        s.set_string("proxy-type", "http").unwrap();
-        s.set_string("proxy-host", host).unwrap();
-        s.set_int("proxy-port", port).unwrap();
+    fn set_manual_proxy(s: &crate::settings::AppSettings, host: &str, port: i32) {
+        s.set_proxy_mode("manual".to_string());
+        s.set_proxy_type("http".to_string());
+        s.set_proxy_host(host.to_string());
+        s.set_proxy_port(port);
     }
 
-    fn reset_proxy(s: &gtk4::gio::Settings) {
-        use gtk4::gio::prelude::SettingsExt as _;
-        s.set_string("proxy-mode", "system").unwrap();
+    fn reset_proxy(s: &crate::settings::AppSettings) {
+        s.set_proxy_mode("system".to_string());
     }
 
     #[test]

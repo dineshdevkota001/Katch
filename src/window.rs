@@ -614,11 +614,7 @@ pub fn build_window(
             let q = query.borrow();
             let sel = status_sel.get();
             let items = (0..store.n_items())
-                .filter_map(|index| {
-                    store
-                        .item(index)
-                        .and_downcast::<crate::download::DownloadItem>()
-                })
+                .filter_map(|index| store.item(index))
                 .collect::<Vec<_>>();
 
             // Collection owners are the only persisted/scheduled rows.

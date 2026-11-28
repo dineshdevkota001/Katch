@@ -1,7 +1,5 @@
 //! File-name primitives: sanitize, split, dedupe, derive, atomic rename, piece sizing, byte formatting.
 
-use gio::prelude::FileExt as _;
-
 /// Validate one filename component using the host platform's path semantics.
 pub(crate) fn is_single_component(name: &str) -> bool {
     !name.is_empty()
@@ -68,6 +66,24 @@ pub(crate) fn restrict_filename_ascii(name: &str) -> String {
     }
 }
 
+fn is_combining_mark(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0300}'..='\u{036F}'
+            | '\u{1AB0}'..='\u{1AFF}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20FF}'
+            | '\u{FE20}'..='\u{FE2F}'
+    )
+}
+
+fn nfkd_ascii_fold(source: &str) -> String {
+    source
+        .chars()
+        .filter(|c| !is_combining_mark(*c))
+        .collect()
+}
+
 /// Fold one filename part (stem or extension) to ASCII.
 fn fold_ascii_part(part: &str) -> String {
     /// Base-letter fold for accented Latin; unlisted becomes `_` in caller.
@@ -110,12 +126,17 @@ fn fold_ascii_part(part: &str) -> String {
             'Ğ' => Some("G"),
             'Ř' => Some("R"),
             'Ť' | 'Ţ' => Some("T"),
+            'ḑ' => Some("d"),
+            'Ḑ' => Some("D"),
             _ => None,
         }
     }
 
     let mut out = String::with_capacity(part.len());
     for c in part.chars() {
+        if is_combining_mark(c) {
+            continue;
+        }
         if let Some(base) = fold_accent(c) {
             out.push_str(base);
         } else if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
@@ -126,7 +147,7 @@ fn fold_ascii_part(part: &str) -> String {
             // NFKD handles decomposable accents beyond the explicit table.
             // Drop combining marks and keep the existing safe ASCII policy.
             let source = c.to_string();
-            let normalized = glib::normalize(&source, glib::NormalizeMode::All);
+            let normalized = nfkd_ascii_fold(&source);
             let before = out.len();
             for folded in normalized.chars() {
                 if folded.is_ascii_alphanumeric() || matches!(folded, '-' | '_' | '.') {
@@ -464,32 +485,47 @@ pub fn filename_from_url(url_str: &str) -> String {
         .unwrap_or_else(|| "index.html".to_string())
 }
 
-/// Human-readable byte size via GLib's `g_format_size` (SI base-1000, localized).
+/// Human-readable byte size (SI base-1000, NBSP before the unit).
 pub(crate) fn fmt_bytes(n: u64) -> String {
-    glib::format_size(n).to_string()
+    const UNITS: &[&str] = &["kB", "MB", "GB", "TB", "PB", "EB"];
+    if n < 1000 {
+        if n == 1 {
+            return "1 byte".to_string();
+        }
+        return format!("{n} bytes");
+    }
+    let mut value = n as f64;
+    let mut unit = UNITS[0];
+    for next in UNITS {
+        value /= 1000.0;
+        unit = next;
+        if value < 1000.0 {
+            break;
+        }
+    }
+    format!("{value:.1}\u{a0}{unit}")
 }
 
-/// On-disk size via GIO's `measure_disk_usage` (apparent size, no symlink
-/// descent); `None` when unreadable.
+/// On-disk apparent size, no symlink descent; `None` when unreadable.
 pub(crate) fn path_size(path: &std::path::Path) -> Option<u64> {
-    let file = gio::File::for_path(path);
-    file.measure_disk_usage(
-        gio::FileMeasureFlags::APPARENT_SIZE,
-        None::<&gio::Cancellable>,
-        None,
-    )
-    .map(|(size, _, _)| size)
-    .ok()
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    if metadata.file_type().is_symlink() || metadata.is_file() {
+        return Some(metadata.len());
+    }
+    if !metadata.is_dir() {
+        return Some(0);
+    }
+    let mut total = 0u64;
+    for entry in std::fs::read_dir(path).ok()? {
+        let entry = entry.ok()?;
+        total += path_size(&entry.path()).unwrap_or(0);
+    }
+    Some(total)
 }
 
-/// Off-thread [`path_size`]: `measure_disk_usage` is a recursive `du`-style
-/// scan that can stall the GTK main loop on large folders, so completions
-/// measure it on GIO's blocking pool and update the row when it lands.
+/// Off-thread [`path_size`]: a recursive `du`-style scan that can stall the UI.
 pub(crate) async fn path_size_async(path: std::path::PathBuf) -> Option<u64> {
-    gio::spawn_blocking(move || path_size(&path))
-        .await
-        .ok()
-        .flatten()
+    crate::ui_exec::spawn_blocking(move || path_size(&path)).await
 }
 
 /// Smallest piece: <=~4GB splits into 1MB pieces so one slow connection delays only the tail.

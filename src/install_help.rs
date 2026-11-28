@@ -67,23 +67,13 @@ pub fn show(parent: &impl glib::object::IsA<gtk4::Widget>, on_check: impl Fn() +
     });
 
     let weak_dialog = dialog.downgrade();
-    glib::spawn_future_local(async move {
-        let result = gio::spawn_blocking(|| {
+    crate::ui_exec::spawn_local(async move {
+        let pkgs = crate::ui_exec::spawn_blocking(|| {
             std::fs::read_to_string("/etc/os-release")
                 .ok()
                 .and_then(|text| crate::video_tools::distro_packages(&text))
         })
         .await;
-        let pkgs = match result {
-            Ok(pkgs) => pkgs,
-            Err(error) => {
-                tracing::warn!(
-                    error = ?error,
-                    "could not read distribution metadata for install help"
-                );
-                None
-            }
-        };
         if let Some(dialog) = weak_dialog.upgrade() {
             dialog.set_extra_child(Some(&install_content(pkgs)));
         }

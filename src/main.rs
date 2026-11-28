@@ -9,6 +9,7 @@ mod dash_subtitle;
 mod dash_subtitle_stpp;
 mod direct_resource_intake;
 mod download;
+mod download_cli;
 mod download_fetch;
 mod download_intake;
 mod download_net;
@@ -44,7 +45,9 @@ mod runtime;
 mod settings;
 mod staged_file;
 mod subprocess_proxy;
+mod ui_exec;
 mod ui_util;
+mod xdg;
 mod update_cache;
 // gallery-dl: image galleries + fallback video downloads.
 mod gallery_argv;

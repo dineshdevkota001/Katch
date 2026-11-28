@@ -291,9 +291,7 @@ fn queue_row_resynced_after_picker_returns_to_form() {
     app.register(None::<&gtk4::gio::Cancellable>)
         .expect("register UI test application before building its window");
     let settings = crate::settings::AppSettings::new();
-    let manager = crate::download::DownloadManager::new(
-        gtk4::gio::ListStore::new::<crate::download::DownloadItem>(),
-        settings.clone(),
+    let manager = crate::download::DownloadManager::new(settings.clone(),
     );
     let toasts = std::rc::Rc::new(libadwaita::ToastOverlay::new());
     let (window, _, add_card) =
@@ -438,9 +436,7 @@ fn status_views_use_gnome_adaptive_view_switcher() {
 
     for (width, narrow) in [(460, true), (960, false)] {
         let settings = crate::settings::AppSettings::new();
-        let manager = crate::download::DownloadManager::new(
-            gtk4::gio::ListStore::new::<crate::download::DownloadItem>(),
-            settings.clone(),
+        let manager = crate::download::DownloadManager::new(settings.clone(),
         );
         let queued = crate::download::DownloadItem::new(
             1,

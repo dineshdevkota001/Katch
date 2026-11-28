@@ -237,7 +237,8 @@ fn note_busy(button: &gtk4::Button) {
     button.set_tooltip_text(Some(&busy_tooltip));
 
     let button = button.downgrade();
-    glib::timeout_add_local_once(Duration::from_secs(3), move || {
+    crate::ui_exec::spawn_local(async move {
+        tokio::time::sleep(Duration::from_secs(3)).await;
         if let Some(button) = button.upgrade()
             && button.tooltip_text().as_deref() == Some(busy_tooltip.as_str())
         {
@@ -284,7 +285,7 @@ pub(crate) fn run(
     let do_gdl = includes_tool(tools.as_deref(), SupportTool::GalleryDl);
     let do_deno = includes_tool(tools.as_deref(), SupportTool::Deno);
 
-    glib::spawn_future_local(async move {
+    crate::ui_exec::spawn_local(async move {
         let mut completed = Vec::with_capacity(3);
 
         if do_yt {

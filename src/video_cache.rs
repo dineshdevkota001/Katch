@@ -165,7 +165,7 @@ async fn video_cache() -> Option<&'static VideoCache> {
 /// Use the stable XDG cache location, not the runtime directory used for
 /// transient cookie handoff files. The database contains extractor URLs.
 pub(crate) fn secure_cache_directory() -> std::io::Result<PathBuf> {
-    let directory = glib::user_cache_dir().join(crate::APP_ID).join("yt-dlp");
+    let directory = crate::xdg::cache_dir().join(crate::APP_ID).join("yt-dlp");
     std::fs::create_dir_all(&directory)?;
 
     let metadata = std::fs::symlink_metadata(&directory)?;

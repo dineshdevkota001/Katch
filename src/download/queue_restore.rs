@@ -7,8 +7,6 @@ use crate::download_pieces::MAX_SEGMENTED_TOTAL;
 use crate::download_store::{QUEUE_VERSION, StoredItem, StoredQueue};
 use crate::file_names::{piece_len, sane_filename};
 use crate::runtime::tokio_rt;
-#[cfg(not(test))]
-use gtk4::glib;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -228,7 +226,7 @@ impl DownloadManager {
 
         #[cfg(not(test))]
         {
-            let task = glib::spawn_future_local(async move {
+            let task = crate::ui_exec::spawn_local(async move {
                 let mut completion = RestoreTaskGuard {
                     manager: weak.clone(),
                     finished: false,

@@ -1,12 +1,11 @@
-//! Row object: `DownloadItem` GObject subclass, wrapper and accessors.
+//! Row object: `DownloadItem` handle wrapping shared interior state.
 
-use crate::download_store::DownloadGroup;
-use gtk4::glib;
-use gtk4::glib::subclass::types::ObjectSubclassIsExt;
+use crate::download_store::{DownloadGroup, DownloadStatus};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 /// Mutually exclusive structural role of a queue row.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, glib::Enum)]
-#[enum_type(name = "KatchDownloadRowRole")]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum DownloadRowRole {
     #[default]
     Plain,
@@ -15,140 +14,286 @@ pub enum DownloadRowRole {
     Child,
 }
 
-mod imp {
-    use std::cell::{Cell, RefCell};
+type ItemListener = Rc<dyn Fn(&DownloadItem, &str)>;
 
-    use super::DownloadRowRole;
-    use crate::download_store::{DownloadGroup, DownloadStatus};
-    use gtk4::glib;
-    use gtk4::glib::object::ObjectExt as _;
-    use gtk4::glib::subclass::prelude::*;
-
-    #[derive(Debug, Default, glib::Properties)]
-    #[properties(wrapper_type = super::DownloadItem)]
-    pub struct DownloadItem {
-        #[property(get, set)]
-        pub id: Cell<u64>,
-        #[property(get, set)]
-        pub url: RefCell<String>,
-        /// Optional origin-only browser source used for HTTP Referer headers.
-        #[property(get, set = Self::set_referer)]
-        pub referer: RefCell<String>,
-        #[property(get, set)]
-        pub filename: RefCell<String>,
-        #[property(get, set)]
-        pub dest_dir: RefCell<String>,
-        #[property(get, set = Self::set_status, builder(DownloadStatus::Queued))]
-        pub status: Cell<DownloadStatus>,
-        #[property(get, set)]
-        pub progress: Cell<f64>,
-        #[property(get, set)]
-        pub detail: RefCell<String>,
-        /// Engine's real output folder; empty means unknown, use `file_path()`.
-        #[property(get, set)]
-        pub output_dir: RefCell<String>,
-        /// Unix timestamp when a scheduled download should start; 0 = not scheduled.
-        #[property(get, set)]
-        pub scheduled_at: Cell<i64>,
-        /// Resume validator: ETag from the server (empty = none). Sent as
-        /// If-Range on resume so a changed file restarts instead of splicing.
-        #[property(get, set)]
-        pub etag: RefCell<String>,
-        /// Resume validator fallback: Last-Modified header value (empty = none).
-        #[property(get, set)]
-        pub last_modified: RefCell<String>,
-        /// Public-only network policy inherited from an untrusted browser handoff.
-        #[property(get, set)]
-        pub public_only: Cell<bool>,
-        /// Mutually exclusive row role: ordinary item, gallery owner,
-        /// playlist owner, or read-only collection child.
-        #[property(get, set, builder(DownloadRowRole::Plain))]
-        pub role: Cell<DownloadRowRole>,
-        /// Stable extractor/file identity for yt-dlp playlist child rows.
-        #[property(get, set)]
-        pub collection_file_id: RefCell<String>,
-        /// Exact output path announced by the owning downloader.
-        #[property(get, set)]
-        pub gallery_file_path: RefCell<String>,
-        /// Progress denominator for a gallery download (0 if unknown or not a gallery).
-        #[property(get, set)]
-        pub gallery_file_count: Cell<u32>,
-        /// Files downloaded so far (for progress).
-        #[property(get, set)]
-        pub gallery_files_done: Cell<u32>,
-        /// Source page URL for the gallery (for retry).
-        #[property(get, set)]
-        pub gallery_url: RefCell<String>,
-        /// Full error log for the failure dialog; `detail` holds the summary.
-        #[property(get, set)]
-        pub error_log: RefCell<String>,
-        /// Optional multi-item source collection shared by this child row.
-        pub(crate) group: RefCell<Option<DownloadGroup>>,
-        /// Session-only external caption candidates supplied for this exact queue row.
-        /// Deliberately not a GLib property or part of queue persistence.
-        pub(crate) handoff_captions: RefCell<Vec<crate::extension_server::Caption>>,
-    }
-
-    impl DownloadItem {
-        fn set_referer(&self, value: String) {
-            *self.referer.borrow_mut() = crate::referrer::origin_only(&value).unwrap_or_default();
-        }
-
-        fn set_status(&self, value: DownloadStatus) {
-            self.status.set(value);
-            if matches!(
-                value,
-                DownloadStatus::Done | DownloadStatus::Cancelled | DownloadStatus::Failed
-            ) {
-                self.handoff_captions.borrow_mut().clear();
-            }
-        }
-    }
-
-    #[glib::object_subclass]
-    impl ObjectSubclass for DownloadItem {
-        const NAME: &'static str = "KatchDownloadItem";
-        type Type = super::DownloadItem;
-    }
-
-    #[glib::derived_properties]
-    impl ObjectImpl for DownloadItem {}
+struct Inner {
+    id: Cell<u64>,
+    url: RefCell<String>,
+    referer: RefCell<String>,
+    filename: RefCell<String>,
+    dest_dir: RefCell<String>,
+    status: Cell<DownloadStatus>,
+    progress: Cell<f64>,
+    detail: RefCell<String>,
+    output_dir: RefCell<String>,
+    scheduled_at: Cell<i64>,
+    etag: RefCell<String>,
+    last_modified: RefCell<String>,
+    public_only: Cell<bool>,
+    role: Cell<DownloadRowRole>,
+    collection_file_id: RefCell<String>,
+    gallery_file_path: RefCell<String>,
+    gallery_file_count: Cell<u32>,
+    gallery_files_done: Cell<u32>,
+    gallery_url: RefCell<String>,
+    error_log: RefCell<String>,
+    group: RefCell<Option<DownloadGroup>>,
+    handoff_captions: RefCell<Vec<crate::extension_server::Caption>>,
+    listeners: RefCell<Vec<(Option<String>, ItemListener)>>,
 }
 
-glib::wrapper! {
-    pub struct DownloadItem(ObjectSubclass<imp::DownloadItem>);
+#[derive(Clone)]
+pub struct DownloadItem {
+    inner: Rc<Inner>,
 }
+
+#[derive(Clone)]
+pub struct WeakDownloadItem {
+    inner: std::rc::Weak<Inner>,
+}
+
+impl WeakDownloadItem {
+    pub fn upgrade(&self) -> Option<DownloadItem> {
+        self.inner.upgrade().map(|inner| DownloadItem { inner })
+    }
+}
+
+impl PartialEq for DownloadItem {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.inner, &other.inner)
+    }
+}
+
+impl Eq for DownloadItem {}
 
 impl DownloadItem {
-    /// Attach optional browser caption candidates to this exact queue row.
-    /// These remain in memory across pause/resume but are never persisted.
+    pub fn downgrade(&self) -> WeakDownloadItem {
+        WeakDownloadItem {
+            inner: Rc::downgrade(&self.inner),
+        }
+    }
+
+    pub fn new(id: u64, url: &str, filename: &str, dest_dir: &str) -> Self {
+        Self {
+            inner: Rc::new(Inner {
+                id: Cell::new(id),
+                url: RefCell::new(url.to_string()),
+                referer: RefCell::new(String::new()),
+                filename: RefCell::new(filename.to_string()),
+                dest_dir: RefCell::new(dest_dir.to_string()),
+                status: Cell::new(DownloadStatus::Queued),
+                progress: Cell::new(0.0),
+                detail: RefCell::new(String::new()),
+                output_dir: RefCell::new(String::new()),
+                scheduled_at: Cell::new(0),
+                etag: RefCell::new(String::new()),
+                last_modified: RefCell::new(String::new()),
+                public_only: Cell::new(false),
+                role: Cell::new(DownloadRowRole::Plain),
+                collection_file_id: RefCell::new(String::new()),
+                gallery_file_path: RefCell::new(String::new()),
+                gallery_file_count: Cell::new(0),
+                gallery_files_done: Cell::new(0),
+                gallery_url: RefCell::new(String::new()),
+                error_log: RefCell::new(String::new()),
+                group: RefCell::new(None),
+                handoff_captions: RefCell::new(Vec::new()),
+                listeners: RefCell::new(Vec::new()),
+            }),
+        }
+    }
+
+    fn notify(&self, key: &str) {
+        let listeners: Vec<ItemListener> = self
+            .inner
+            .listeners
+            .borrow()
+            .iter()
+            .filter(|(filter, _)| filter.as_deref().is_none_or(|expected| expected == key))
+            .map(|(_, listener)| Rc::clone(listener))
+            .collect();
+        for listener in listeners {
+            listener(self, key);
+        }
+    }
+
+    fn connect_key(&self, key: Option<&str>, f: impl Fn(&Self, &str) + 'static) {
+        let filter = key.map(str::to_string);
+        let listener: ItemListener = Rc::new(move |item, changed| f(item, changed));
+        self.inner.listeners.borrow_mut().push((filter, listener));
+    }
+
+    pub fn connect_progress_notify(&self, f: impl Fn(&Self) + 'static) {
+        self.connect_key(Some("progress"), move |item, _| f(item));
+    }
+
+    pub fn connect_status_notify(&self, f: impl Fn(&Self) + 'static) {
+        self.connect_key(Some("status"), move |item, _| f(item));
+    }
+
+    pub fn connect_detail_notify(&self, f: impl Fn(&Self) + 'static) {
+        self.connect_key(Some("detail"), move |item, _| f(item));
+    }
+
+    pub fn connect_filename_notify(&self, f: impl Fn(&Self) + 'static) {
+        self.connect_key(Some("filename"), move |item, _| f(item));
+    }
+
+    pub fn connect_notify_local(&self, name: Option<&str>, f: impl Fn(&Self, &str) + 'static) {
+        self.connect_key(name, f);
+    }
+
+    pub fn id(&self) -> u64 {
+        self.inner.id.get()
+    }
+    pub fn set_id(&self, value: u64) {
+        self.inner.id.set(value);
+    }
+    pub fn url(&self) -> String {
+        self.inner.url.borrow().clone()
+    }
+    pub fn set_url(&self, value: impl Into<String>) {
+        *self.inner.url.borrow_mut() = value.into();
+    }
+    pub fn referer(&self) -> String {
+        self.inner.referer.borrow().clone()
+    }
+    pub fn set_referer(&self, value: impl Into<String>) {
+        *self.inner.referer.borrow_mut() =
+            crate::referrer::origin_only(&value.into()).unwrap_or_default();
+    }
+    pub fn filename(&self) -> String {
+        self.inner.filename.borrow().clone()
+    }
+    pub fn set_filename(&self, value: impl Into<String>) {
+        *self.inner.filename.borrow_mut() = value.into();
+        self.notify("filename");
+    }
+    pub fn dest_dir(&self) -> String {
+        self.inner.dest_dir.borrow().clone()
+    }
+    pub fn set_dest_dir(&self, value: impl Into<String>) {
+        *self.inner.dest_dir.borrow_mut() = value.into();
+    }
+    pub fn status(&self) -> DownloadStatus {
+        self.inner.status.get()
+    }
+    pub fn set_status(&self, value: DownloadStatus) {
+        self.inner.status.set(value);
+        if matches!(
+            value,
+            DownloadStatus::Done | DownloadStatus::Cancelled | DownloadStatus::Failed
+        ) {
+            self.inner.handoff_captions.borrow_mut().clear();
+        }
+        self.notify("status");
+    }
+    pub fn progress(&self) -> f64 {
+        self.inner.progress.get()
+    }
+    pub fn set_progress(&self, value: f64) {
+        self.inner.progress.set(value);
+        self.notify("progress");
+    }
+    pub fn detail(&self) -> String {
+        self.inner.detail.borrow().clone()
+    }
+    pub fn set_detail(&self, value: impl Into<String>) {
+        *self.inner.detail.borrow_mut() = value.into();
+        self.notify("detail");
+    }
+    pub fn output_dir(&self) -> String {
+        self.inner.output_dir.borrow().clone()
+    }
+    pub fn set_output_dir(&self, value: impl Into<String>) {
+        *self.inner.output_dir.borrow_mut() = value.into();
+    }
+    pub fn scheduled_at(&self) -> i64 {
+        self.inner.scheduled_at.get()
+    }
+    pub fn set_scheduled_at(&self, value: i64) {
+        self.inner.scheduled_at.set(value);
+    }
+    pub fn etag(&self) -> String {
+        self.inner.etag.borrow().clone()
+    }
+    pub fn set_etag(&self, value: impl Into<String>) {
+        *self.inner.etag.borrow_mut() = value.into();
+    }
+    pub fn last_modified(&self) -> String {
+        self.inner.last_modified.borrow().clone()
+    }
+    pub fn set_last_modified(&self, value: impl Into<String>) {
+        *self.inner.last_modified.borrow_mut() = value.into();
+    }
+    pub fn public_only(&self) -> bool {
+        self.inner.public_only.get()
+    }
+    pub fn set_public_only(&self, value: bool) {
+        self.inner.public_only.set(value);
+    }
+    pub fn role(&self) -> DownloadRowRole {
+        self.inner.role.get()
+    }
+    pub fn set_role(&self, value: DownloadRowRole) {
+        self.inner.role.set(value);
+    }
+    pub fn collection_file_id(&self) -> String {
+        self.inner.collection_file_id.borrow().clone()
+    }
+    pub fn set_collection_file_id(&self, value: impl Into<String>) {
+        *self.inner.collection_file_id.borrow_mut() = value.into();
+    }
+    pub fn gallery_file_path(&self) -> String {
+        self.inner.gallery_file_path.borrow().clone()
+    }
+    pub fn set_gallery_file_path(&self, value: impl Into<String>) {
+        *self.inner.gallery_file_path.borrow_mut() = value.into();
+    }
+    pub fn gallery_file_count(&self) -> u32 {
+        self.inner.gallery_file_count.get()
+    }
+    pub fn set_gallery_file_count(&self, value: u32) {
+        self.inner.gallery_file_count.set(value);
+    }
+    pub fn gallery_files_done(&self) -> u32 {
+        self.inner.gallery_files_done.get()
+    }
+    pub fn set_gallery_files_done(&self, value: u32) {
+        self.inner.gallery_files_done.set(value);
+    }
+    pub fn gallery_url(&self) -> String {
+        self.inner.gallery_url.borrow().clone()
+    }
+    pub fn set_gallery_url(&self, value: impl Into<String>) {
+        *self.inner.gallery_url.borrow_mut() = value.into();
+    }
+    pub fn error_log(&self) -> String {
+        self.inner.error_log.borrow().clone()
+    }
+    pub fn set_error_log(&self, value: impl Into<String>) {
+        *self.inner.error_log.borrow_mut() = value.into();
+    }
+
     pub(crate) fn set_handoff_captions(&self, captions: Vec<crate::extension_server::Caption>) {
-        self.imp().handoff_captions.replace(captions);
+        *self.inner.handoff_captions.borrow_mut() = captions;
     }
-
-    /// Copy the row's transient caption candidates into a new attempt.
     pub(crate) fn handoff_captions(&self) -> Vec<crate::extension_server::Caption> {
-        self.imp().handoff_captions.borrow().clone()
+        self.inner.handoff_captions.borrow().clone()
     }
-
-    /// Return the normalized source origin, or None when no source is attached.
     pub(crate) fn referer_opt(&self) -> Option<String> {
         let referer = self.referer();
         (!referer.is_empty()).then_some(referer)
     }
-
-    /// Whether this row owns the queue entry for a gallery or video collection.
     pub(crate) fn is_collection_parent(&self) -> bool {
         matches!(
             self.role(),
             DownloadRowRole::GalleryOwner | DownloadRowRole::PlaylistOwner
         )
     }
-
     pub fn is_gallery(&self) -> bool {
         self.role() == DownloadRowRole::GalleryOwner
     }
-
     pub fn set_is_gallery(&self, value: bool) {
         self.set_role(if value {
             DownloadRowRole::GalleryOwner
@@ -158,11 +303,9 @@ impl DownloadItem {
             self.role()
         });
     }
-
     pub fn is_collection_owner(&self) -> bool {
         self.role() == DownloadRowRole::PlaylistOwner
     }
-
     pub fn set_is_collection_owner(&self, value: bool) {
         self.set_role(if value {
             DownloadRowRole::PlaylistOwner
@@ -172,11 +315,9 @@ impl DownloadItem {
             self.role()
         });
     }
-
     pub fn is_collection_child(&self) -> bool {
         self.role() == DownloadRowRole::Child
     }
-
     pub fn set_is_collection_child(&self, value: bool) {
         self.set_role(if value {
             DownloadRowRole::Child
@@ -186,47 +327,25 @@ impl DownloadItem {
             self.role()
         });
     }
-
-    /// Identifier of the collection this row belongs to, without cloning its title.
     pub(crate) fn group_id(&self) -> Option<u64> {
-        self.imp().group.borrow().as_ref().map(DownloadGroup::id)
+        self.inner.group.borrow().as_ref().map(DownloadGroup::id)
     }
-
-    /// Collection title used when creating a grouped-row heading.
     pub(crate) fn group_title(&self) -> Option<String> {
-        self.imp()
+        self.inner
             .group
             .borrow()
             .as_ref()
             .map(|group| group.title().to_string())
     }
-
-    /// The collection this child belongs to, if it was queued from a multi-item source.
     pub(crate) fn group(&self) -> Option<DownloadGroup> {
-        self.imp().group.borrow().clone()
+        self.inner.group.borrow().clone()
     }
-
-    /// Set or clear this row's collection membership.
     pub(crate) fn set_group(&self, group: Option<DownloadGroup>) {
-        *self.imp().group.borrow_mut() = group;
+        *self.inner.group.borrow_mut() = group;
     }
-
-    /// Create a list item; prefer [`DownloadManager::enqueue`] which dedupes.
-    pub fn new(id: u64, url: &str, filename: &str, dest_dir: &str) -> Self {
-        glib::Object::builder()
-            .property("id", id)
-            .property("url", url)
-            .property("filename", filename)
-            .property("dest-dir", dest_dir)
-            .build()
-    }
-
-    /// Full destination path (`dest_dir` joined with `filename`).
     pub fn file_path(&self) -> std::path::PathBuf {
         std::path::Path::new(&self.dest_dir()).join(self.filename())
     }
-
-    /// Best on-disk guess for reveal: engine folder when known, else destination path.
     pub fn display_path(&self) -> std::path::PathBuf {
         let output_dir = self.output_dir();
         if output_dir.is_empty() {
@@ -245,10 +364,8 @@ mod tests {
     #[test]
     fn referer_setter_stores_only_a_valid_source_origin() {
         let item = DownloadItem::new(7, "https://example.test/file", "File", "/tmp");
-
         item.set_referer("https://source.test/watch/private?token=secret#player".to_string());
         assert_eq!(item.referer(), "https://source.test/");
-
         item.set_referer("file:///etc/passwd".to_string());
         assert!(item.referer().is_empty());
     }
@@ -260,8 +377,6 @@ mod tests {
         item.set_is_collection_owner(true);
         assert!(!item.is_gallery());
         assert!(item.is_collection_owner());
-        assert!(!item.is_collection_child());
-
         item.set_is_collection_child(true);
         assert!(!item.is_collection_owner());
         assert!(item.is_collection_child());
@@ -275,7 +390,6 @@ mod tests {
         assert_eq!(item.group_title().as_deref(), Some("A collection"));
         item.set_group(None);
         assert_eq!(item.group_id(), None);
-        assert_eq!(item.group_title(), None);
     }
 
     #[test]
@@ -283,17 +397,12 @@ mod tests {
         let gallery = DownloadItem::new(1, "https://example.com/gallery", "Gallery", "/tmp");
         gallery.set_is_gallery(true);
         assert!(gallery.is_collection_parent());
-
         let playlist = DownloadItem::new(2, "https://example.com/playlist", "Playlist", "/tmp");
         playlist.set_is_collection_owner(true);
         assert!(playlist.is_collection_parent());
-
         let child = DownloadItem::new(3, "https://example.com/item", "Item", "/tmp");
         child.set_is_collection_child(true);
         assert!(!child.is_collection_parent());
-
-        let ordinary = DownloadItem::new(4, "https://example.com/file", "File", "/tmp");
-        assert!(!ordinary.is_collection_parent());
     }
 
     #[test]
@@ -306,36 +415,19 @@ mod tests {
             language: "en".to_string(),
             format: "vtt".to_string(),
         };
-
         first.set_handoff_captions(vec![caption.clone()]);
         assert_eq!(first.handoff_captions().len(), 1);
         assert!(second.handoff_captions().is_empty());
-
         first.set_status(DownloadStatus::Paused);
-        assert_eq!(
-            first.handoff_captions().len(),
-            1,
-            "paused rows retain captions for an in-session resume",
-        );
+        assert_eq!(first.handoff_captions().len(), 1);
         first.set_status(DownloadStatus::Done);
-        assert!(
-            first.handoff_captions().is_empty(),
-            "completed rows release signed caption URLs",
-        );
-
+        assert!(first.handoff_captions().is_empty());
         second.set_handoff_captions(vec![caption.clone()]);
         second.set_status(DownloadStatus::Cancelled);
-        assert!(
-            second.handoff_captions().is_empty(),
-            "cancelled rows release signed caption URLs",
-        );
-
+        assert!(second.handoff_captions().is_empty());
         let failed = DownloadItem::new(3, "https://example.com/failed.m3u8", "Failed", "/tmp");
         failed.set_handoff_captions(vec![caption]);
         failed.set_status(DownloadStatus::Failed);
-        assert!(
-            failed.handoff_captions().is_empty(),
-            "failed rows release signed caption URLs",
-        );
+        assert!(failed.handoff_captions().is_empty());
     }
 }

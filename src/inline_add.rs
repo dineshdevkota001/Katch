@@ -3006,7 +3006,7 @@ fn build_download_options(
         let scheduled_at_c = Rc::clone(scheduled_at);
         let sync = Rc::new(move || {
             if let Some(s) = settings_w.upgrade() {
-                let enabled = crate::settings::AppSettings::from(s).scheduled_downloads_enabled();
+                let enabled = s.scheduled_downloads_enabled();
                 switch_c.set_visible(enabled);
                 // Only visible while the switch is on: a collapsed revealer
                 // would otherwise leave a dead 12px gap under the card.
@@ -5008,8 +5008,7 @@ mod tests {
             std::env::set_var("GSETTINGS_BACKEND", "memory");
         }
 
-        let store = gio::ListStore::new::<DownloadItem>();
-        let manager = DownloadManager::new(store, crate::settings::AppSettings::new());
+        let manager = DownloadManager::new(crate::settings::AppSettings::new());
         let add_card = build_add_card(manager);
         let button = find_support_tools_install_button(add_card.widget())
             .expect("the Add card must contain its support-tools install button");
@@ -5107,8 +5106,7 @@ mod tests {
             std::env::set_var("GSETTINGS_BACKEND", "memory");
         }
 
-        let store = gio::ListStore::new::<DownloadItem>();
-        let manager = DownloadManager::new(store.clone(), crate::settings::AppSettings::new());
+        let manager = DownloadManager::new(crate::settings::AppSettings::new());
         let nav = adw::NavigationView::new();
         let form = adw::NavigationPage::builder()
             .tag("form")
@@ -5626,9 +5624,7 @@ mod tests {
             std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("KATCH_SCHEMA_DIR"));
             std::env::set_var("GSETTINGS_BACKEND", "memory");
         }
-        let manager = Rc::new(DownloadManager::new(
-            gio::ListStore::new::<DownloadItem>(),
-            crate::settings::AppSettings::new(),
+        let manager = Rc::new(DownloadManager::new(crate::settings::AppSettings::new(),
         ));
         let dest = Rc::new(RefCell::new("/dl".to_string()));
         let closed = Rc::new(std::cell::Cell::new(false));

@@ -3,9 +3,9 @@ use crate::file_names::{
     restrict_filename_ascii, sane_filename, shorten_filename,
 };
 use crate::runtime::{lock_recover, tokio_rt};
+use crate::download_store::ItemStore;
+use crate::ui_exec::UiJoinHandle;
 use gettextrs::gettext;
-use gtk4::gio::prelude::*;
-use gtk4::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -318,15 +318,21 @@ async fn wait_for_local_future<F>(future: F, timeout: Duration) -> bool
 where
     F: std::future::Future<Output = ()>,
 {
-    use futures_util::future::{Either, select};
-
     if timeout.is_zero() {
         return false;
     }
-    matches!(
-        select(Box::pin(future), Box::pin(glib::timeout_future(timeout)),).await,
-        Either::Left(_)
-    )
+    let deadline = Instant::now() + timeout;
+    let mut future = std::pin::pin!(future);
+    std::future::poll_fn(move |cx| {
+        if future.as_mut().poll(cx).is_ready() {
+            return std::task::Poll::Ready(true);
+        }
+        if Instant::now() >= deadline {
+            return std::task::Poll::Ready(false);
+        }
+        std::task::Poll::Pending
+    })
+    .await
 }
 
 /// Destinations with a discard in flight. Stem-wide: the finalizer sweeps
@@ -463,7 +469,7 @@ pub(crate) struct VideoPlaylistEnqueue {
 
 pub struct DownloadManager {
     // Borrow discipline: never hold RefCells across `set_*` notifies or `changed()`; GTK re-enters and panics. Keep borrows scoped.
-    store: gio::ListStore,
+    store: ItemStore,
     settings: crate::settings::AppSettings,
     running: RefCell<HashMap<u64, tokio::task::JoinHandle<()>>>,
     /// Aborted workers whose task has not finished dropping its owned resources yet.
@@ -472,9 +478,9 @@ pub struct DownloadManager {
     /// Rows whose filesystem preparation is in flight; these consume scheduler slots too.
     preparing: RefCell<HashSet<u64>>,
     /// Filesystem-preparation task handles; abort them on manager drop so thread-bound GLib futures cannot leak into another test's context.
-    preparation_handles: RefCell<HashMap<u64, glib::JoinHandle<()>>>,
-    /// Pump task handles by download ID, so tests can wait for pump completion (a `spawn_future_local` task reaped on another thread trips glib's thread guard).
-    pub(crate) pump_handles: RefCell<HashMap<u64, glib::JoinHandle<()>>>,
+    preparation_handles: RefCell<HashMap<u64, UiJoinHandle>>,
+    /// Pump task handles by download ID, so tests can wait for pump completion.
+    pub(crate) pump_handles: RefCell<HashMap<u64, UiJoinHandle>>,
     #[cfg(test)]
     final_name_after_move_hook: RefCell<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
     #[cfg(test)]
@@ -535,7 +541,7 @@ pub struct DownloadManager {
     /// are harmless: yt-dlp re-extracts if a loaded format URL 403/404s.
     probe_json_cache: RefCell<HashMap<ProbeJsonKey, (std::time::Instant, serde_json::Value)>>,
     /// The one-shot schedule timer, removed when no scheduled rows remain.
-    scheduler_source: RefCell<Option<glib::SourceId>>,
+    scheduler_source: RefCell<Option<std::time::Instant>>,
     /// Re-arms the timer when any queue row changes.
     scheduler_refresh: RefCell<Option<Box<dyn Fn()>>>,
     /// Guards normal async shutdown and the synchronous fallback.
@@ -547,7 +553,7 @@ pub struct DownloadManager {
     /// Queue mutations received while loading are persisted after restore completes.
     restore_dirty: Cell<bool>,
     /// Production queue loader; retained so orderly shutdown waits before persisting.
-    restore_task: RefCell<Option<glib::JoinHandle<()>>>,
+    restore_task: RefCell<Option<UiJoinHandle>>,
     /// Multi-subscriber readiness signal; external URL intake waits until IDs are restored.
     restore_ready: tokio::sync::watch::Sender<bool>,
     /// Queue persist channel: `watch` keeps only the latest value, so rapid
@@ -728,7 +734,7 @@ impl Drop for BatchGuard {
 fn notify_operation_locks_changed(
     locks: std::sync::Weak<std::sync::Mutex<deletion::OperationLocks>>,
 ) {
-    glib::idle_add(move || {
+    crate::ui_exec::idle_add(move || {
         if let Some(expected_locks) = locks.upgrade() {
             MANAGER_WEAK.with(|slot| {
                 if let Some(manager) = slot.borrow().as_ref().and_then(std::rc::Weak::upgrade)
@@ -739,7 +745,6 @@ fn notify_operation_locks_changed(
                 }
             });
         }
-        glib::ControlFlow::Break
     });
 }
 
@@ -750,7 +755,7 @@ fn notify_operation_locks_changed(
 /// `quiesce()` needs the context to go idle). No `!Send` values are held, so a
 /// source reaped on another thread can't trip glib's thread guard.
 fn wake_queue() {
-    glib::idle_add(|| {
+    crate::ui_exec::idle_add(|| {
         MANAGER_WEAK.with(|w| {
             if let Some(weak) = w.borrow().as_ref()
                 && let Some(m) = weak.upgrade()
@@ -760,7 +765,6 @@ fn wake_queue() {
                 m.start_next();
             }
         });
-        glib::ControlFlow::Break
     });
 }
 
@@ -847,8 +851,8 @@ impl DownloadManager {
         }
     }
 
-    /// Create a manager over `store`; call [`DownloadManager::restore_queue`] once.
-    pub fn new(store: gio::ListStore, settings: crate::settings::AppSettings) -> Rc<Self> {
+    /// Create a manager; call [`DownloadManager::restore_queue`] once.
+    pub fn new(settings: crate::settings::AppSettings) -> Rc<Self> {
         // Queue persist worker: `watch` keeps only the latest value (coalescing
         // built in); the task is the sole writer, so writes are ordered.
         // `changed()` delivers the final value before the closed-channel Err,
@@ -865,7 +869,7 @@ impl DownloadManager {
         };
         let (restore_ready, _) = tokio::sync::watch::channel(false);
         let this = Rc::new(Self {
-            store,
+            store: ItemStore::new(),
             settings,
             running: RefCell::new(HashMap::new()),
             stopping: std::sync::Arc::new(std::sync::Mutex::new(HashSet::new())),
@@ -938,7 +942,6 @@ impl DownloadManager {
         this.settings
             .connect_changed(Some(crate::settings::key::SPEED_LIMIT), move |_, _| {
                 if let Some(s) = settings_weak.upgrade() {
-                    let s = crate::settings::AppSettings::from(s);
                     publish_rate_limit(&s);
                 }
             });
@@ -1048,7 +1051,7 @@ impl DownloadManager {
     }
 
     /// The underlying download list.
-    pub fn store(&self) -> &gio::ListStore {
+    pub fn store(&self) -> &ItemStore {
         &self.store
     }
 
@@ -1060,7 +1063,7 @@ impl DownloadManager {
     /// Every row in the list store, in list order.
     fn items(&self) -> impl Iterator<Item = DownloadItem> + '_ {
         let store = &self.store;
-        (0..store.n_items()).filter_map(|i| store.item(i).and_downcast::<DownloadItem>())
+        (0..store.n_items()).filter_map(|i| store.item(i))
     }
 
     /// Queue owners are the schedulable and countable downloads. Collection
@@ -1079,7 +1082,6 @@ impl DownloadManager {
             .filter_map(|position| {
                 self.store
                     .item(position)
-                    .and_downcast::<DownloadItem>()
                     .filter(|item| {
                         item.is_collection_child()
                             && item
@@ -1102,12 +1104,7 @@ impl DownloadManager {
 
     /// Position of the row with `id`, if it is still listed.
     fn position_of(&self, id: u64) -> Option<u32> {
-        (0..self.store.n_items()).find(|&i| {
-            self.store
-                .item(i)
-                .and_downcast::<DownloadItem>()
-                .is_some_and(|it| it.id() == id)
-        })
+        (0..self.store.n_items()).find(|&i| self.store.item(i).is_some_and(|it| it.id() == id))
     }
 
     /// Preferences backing this queue (for dialog defaults).
@@ -1202,11 +1199,10 @@ impl DownloadManager {
     ) -> Result<(DownloadItem, BatchGuard), String> {
         let dir = self.resolve_dir(dest_dir);
         let listing_dir = dir.clone();
-        let existing = gio::spawn_blocking(move || {
+        let existing = crate::ui_exec::spawn_blocking(move || {
             crate::video_staging::try_dir_file_names(std::path::Path::new(&listing_dir))
         })
         .await
-        .map_err(|error| format!("Could not inspect download folder: {error:?}"))?
         .map_err(|error| format!("Could not inspect download folder: {error}"))?;
         let guard = self.batch_guard();
         let item =
@@ -1296,11 +1292,10 @@ impl DownloadManager {
     ) -> Result<(DownloadItem, BatchGuard), String> {
         let dir = self.resolve_dir(dest_dir);
         let listing_dir = dir.clone();
-        let existing = gio::spawn_blocking(move || {
+        let existing = crate::ui_exec::spawn_blocking(move || {
             crate::video_staging::try_dir_file_names(std::path::Path::new(&listing_dir))
         })
         .await
-        .map_err(|error| format!("Could not inspect download folder: {error:?}"))?
         .map_err(|error| format!("Could not inspect download folder: {error}"))?;
         let guard = self.batch_guard();
         let item =
@@ -1337,11 +1332,10 @@ impl DownloadManager {
     ) -> Result<(DownloadItem, BatchGuard), String> {
         let dir = self.resolve_dir(dest_dir);
         let listing_dir = dir.clone();
-        let existing = gio::spawn_blocking(move || {
+        let existing = crate::ui_exec::spawn_blocking(move || {
             crate::video_staging::try_dir_file_names(std::path::Path::new(&listing_dir))
         })
         .await
-        .map_err(|error| format!("Could not inspect download folder: {error:?}"))?
         .map_err(|error| format!("Could not inspect download folder: {error}"))?;
 
         // Reuse the selected rendition's transient container hint from the
@@ -1390,11 +1384,10 @@ impl DownloadManager {
         let dir = self.resolve_dir(Some(&job.dest_dir.to_string_lossy()));
         let title = crate::file_names::sanitize_folder_name(&job.title);
         let listing_dir = dir.clone();
-        let existing = gio::spawn_blocking(move || {
+        let existing = crate::ui_exec::spawn_blocking(move || {
             crate::video_staging::try_dir_file_names(std::path::Path::new(&listing_dir))
         })
         .await
-        .map_err(|error| format!("Could not inspect gallery destination: {error:?}"))?
         .map_err(|error| format!("Could not inspect gallery destination: {error}"))?;
 
         // Only hold the queue during the synchronous commit, never across listing I/O.
@@ -1836,27 +1829,19 @@ impl DownloadManager {
         drop(this);
 
         // Collection folder creation and readdir can block on network mounts.
-        let prepared = gio::spawn_blocking(move || {
+        let prepared = crate::ui_exec::spawn_blocking(move || {
             let dest_dir = crate::file_names::collection_subdir(&base_dir, &title);
             crate::video_staging::try_dir_file_names(std::path::Path::new(&dest_dir))
                 .map(|_| dest_dir)
         })
         .await;
         let dest_dir = match prepared {
-            Ok(Ok(dest_dir)) => dest_dir,
-            Ok(Err(error)) => {
+            Ok(dest_dir) => dest_dir,
+            Err(error) => {
                 tracing::warn!(
                     error = %error,
                     parent_id = id,
                     "playlist collection directory listing failed"
-                );
-                return (0, pl.total, 0);
-            }
-            Err(error) => {
-                tracing::warn!(
-                    error = ?error,
-                    parent_id = id,
-                    "playlist collection directory preparation failed"
                 );
                 return (0, pl.total, 0);
             }
@@ -2007,9 +1992,7 @@ impl DownloadManager {
         item.set_group(stored.group.clone());
         // Resumed rows requeue; only settled rows keep their status.
         // Scheduled rows keep their status and timestamp; overdue ones queue immediately.
-        let now = glib::DateTime::now_local()
-            .map(|dt| dt.to_unix())
-            .unwrap_or(0);
+        let now = crate::ui_exec::unix_now();
         let scheduled_at = stored.scheduled_at.unwrap_or(0);
         item.set_scheduled_at(scheduled_at);
         // Resume validators for If-Range (empty = none / predates the field).
@@ -2202,7 +2185,7 @@ impl DownloadManager {
         let weak = item.downgrade();
         let path = item.file_path();
         let sizing_guard = SizingGuard::new(Rc::clone(&self.sizing_inflight));
-        glib::spawn_future_local(async move {
+        crate::ui_exec::spawn_local(async move {
             let _sizing_guard = sizing_guard;
             let measured = crate::file_names::path_size_async(path)
                 .await
@@ -2285,9 +2268,7 @@ impl DownloadManager {
         if !configured.is_empty() && std::path::Path::new(&configured).is_absolute() {
             return configured;
         }
-        glib::user_special_dir(glib::UserDirectory::Downloads)
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "/tmp".to_string())
+        crate::xdg::downloads_dir().to_string_lossy().into_owned()
     }
 
     /// Simultaneous-download limit (at least 1).
@@ -3127,7 +3108,7 @@ impl DownloadManager {
             .iter()
             .map(|snapshot| snapshot.dest_dir.clone())
             .collect::<HashSet<_>>();
-        let listings = gio::spawn_blocking(move || {
+        let listings = crate::ui_exec::spawn_blocking(move || {
             directories
                 .into_iter()
                 .map(|directory| {
@@ -3138,14 +3119,7 @@ impl DownloadManager {
                 })
                 .collect::<HashMap<_, _>>()
         })
-        .await
-        .map_err(|error| {
-            let message = format!("{error:?}");
-            format_gettext_template(
-                &gettext("Could not inspect Undo destinations: {error}"),
-                &[("error", &message)],
-            )
-        })?;
+        .await;
 
         let _batch = self.batch_guard();
         let mut restored = 0;
@@ -3195,17 +3169,10 @@ impl DownloadManager {
         let path = std::path::Path::new(&snap.dest_dir).join(&snap.filename);
         let _operation_guard = self.begin_undo(std::slice::from_ref(&path))?;
         let dir = snap.dest_dir.clone();
-        let existing = gio::spawn_blocking(move || {
+        let existing = crate::ui_exec::spawn_blocking(move || {
             crate::video_staging::try_dir_file_names(std::path::Path::new(&dir))
         })
         .await
-        .map_err(|error| {
-            let message = format!("{error:?}");
-            format_gettext_template(
-                &gettext("Could not inspect Undo destination: {error}"),
-                &[("error", &message)],
-            )
-        })?
         .map_err(|error| {
             let message = error.to_string();
             format_gettext_template(
@@ -3446,7 +3413,6 @@ impl DownloadManager {
             .filter_map(|position| {
                 self.store
                     .item(position)
-                    .and_downcast::<DownloadItem>()
                     .filter(|item| {
                         owner_ids.contains(&item.id())
                             || (item.is_collection_child()

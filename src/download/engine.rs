@@ -4,11 +4,12 @@ use super::{
     DownloadManager, FinalNameReservations, RestoreState, ensure_contained_parent,
     format_gettext_template,
 };
+use crate::download_cli::{CliDownloadJob, run_cli_download};
 use crate::download_fetch::{
-    FetchCtx, PrefixTruncation, PrefixTruncationError, StartMode, run_download,
-    truncate_open_file_to_zero_owned, truncate_to_prefix_owned,
+    PrefixTruncation, PrefixTruncationError, StartMode, truncate_open_file_to_zero_owned,
+    truncate_to_prefix_owned,
 };
-use crate::download_net::{DownloadOptions, http_client_for};
+use crate::download_net::DownloadOptions;
 use crate::download_pieces::SegmentState;
 use crate::download_rate::{fmt_eta, format_amounts, parse_rate, publish_rate_limit};
 use crate::download_row::DownloadItem;
@@ -18,8 +19,6 @@ use crate::file_names::{dedupe_filename, fmt_bytes, name_stem, rename_noreplace,
 use crate::runtime::{lock_recover, tokio_rt};
 use crate::video::AttemptGate;
 use gettextrs::{gettext, ngettext};
-use gtk4::gio::prelude::*;
-use gtk4::{gio, glib};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -106,12 +105,12 @@ impl DownloadManager {
         self.preparing.borrow_mut().insert(id);
         let weak = Rc::downgrade(self);
         let task_weak = weak.clone();
-        let handle = glib::spawn_future_local(async move {
+        let handle = crate::ui_exec::spawn_local(async move {
             async move {
                 let worker_dest = dest.clone();
                 let worker_dir = dest_dir.clone();
                 let worker_segments = segments.clone();
-                let preparation = gio::spawn_blocking(move || {
+                let preparation = crate::ui_exec::spawn_blocking(move || {
                     let parent = worker_dest.parent();
                     if let Some(parent) = parent {
                         // Re-check containment on the worker immediately before touching the
@@ -196,18 +195,8 @@ impl DownloadManager {
                 }
 
                 let prepared = match preparation {
-                    Ok(Ok(prepared)) => prepared,
-                    Ok(Err(detail)) => {
-                        current.set_detail(detail.clone());
-                        current.set_status(DownloadStatus::Failed);
-                        manager.changed();
-                        manager.notify_finished(&current, Err(detail));
-                        manager.start_next();
-                        return;
-                    }
-                    Err(error) => {
-                        let detail = gettext("Could not prepare download destination: {error}")
-                            .replace("{error}", &format!("{error:?}"));
+                    Ok(prepared) => prepared,
+                    Err(detail) => {
                         current.set_detail(detail.clone());
                         current.set_status(DownloadStatus::Failed);
                         manager.changed();
@@ -293,8 +282,6 @@ impl DownloadManager {
             },
             PreparedSpawn::Plain { mode, .. } => mode,
         };
-        let connections = (opts.connections.max(1) as usize).min(16);
-        let timeout = Duration::from_secs(30);
         // Restore the visible fraction from the saved bitmap before starting the
         // resumed engine; preparation runs off-thread but UI state remains main-thread-owned.
         if let StartMode::Resume(state) = &mode {
@@ -306,59 +293,25 @@ impl DownloadManager {
         self.epoch.borrow_mut().insert(item.id(), generation);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         // Invalid manual proxy fails the row loudly: never silently route direct around an explicit user demand.
-        let proxy = match opts.proxy_config() {
-            Ok(proxy) => proxy,
-            Err(e) => {
-                item.set_detail(e);
-                item.set_status(DownloadStatus::Failed);
-                self.changed();
-                self.start_next();
-                return;
-            }
-        };
-        let client = match http_client_for(proxy.as_ref(), None) {
-            Ok(c) => c,
-            Err(e) => {
-                item.set_detail(e);
-                item.set_status(DownloadStatus::Failed);
-                self.changed();
-                self.start_next();
-                return;
-            }
-        };
-        let ctx = FetchCtx {
-            client,
+        if let Err(e) = opts.proxy_config() {
+            item.set_detail(e);
+            item.set_status(DownloadStatus::Failed);
+            self.changed();
+            self.start_next();
+            return;
+        }
+        let resuming = matches!(&mode, StartMode::Resume(_)) || dest.exists();
+        let job = CliDownloadJob {
             url: url.clone(),
             dest,
             opts,
-            if_range: {
-                let lock = std::sync::Arc::new(std::sync::OnceLock::new());
-                let etag = item.etag();
-                // If-Range requires a strong validator: weak ETags (W/"…")
-                // never match, so skip them and fall back to Last-Modified.
-                // If both are absent (weak ETag with no Last-Modified), no
-                // If-Range is sent and resume is unvalidated, as before.
-                let validator = if !etag.is_empty() && !etag.starts_with("W/") {
-                    Some(etag.to_string())
-                } else {
-                    let lm = item.last_modified();
-                    (!lm.is_empty()).then(|| lm.to_string())
-                };
-                if let Some(v) = validator {
-                    let _ = lock.set(v);
-                }
-                lock
-            },
-            cookies: None,
-            // If a handoff jar is accepted at attempt start, run_download also
-            // applies its matching UA. Otherwise use the default with live-browser cookies.
             user_agent: crate::download_net::DEFAULT_USER_AGENT.to_string(),
             referer: item.referer_opt(),
-            timeout,
+            resume: resuming,
+            keep_server_date: self.settings.keep_server_date(),
             tx,
         };
-        let resuming = matches!(&mode, StartMode::Resume(_));
-        let handle = tokio_rt().spawn(run_download(ctx, connections, mode));
+        let handle = tokio_rt().spawn(run_cli_download(job));
         self.running.borrow_mut().insert(item.id(), handle);
         // The engine owns the destination from here: later spawns resume it rather than refusing as foreign.
         // Persist immediately: a force-close before the next periodic save must not lose the ownership claim.
@@ -489,7 +442,7 @@ impl DownloadManager {
         // Progress ticks preserve it until bytes flow, then resume normal detail.
         let mut phase_owned = false;
         // Track the pump handle so tests can wait for pump completion: a `spawn_future_local` task reaped on another thread trips glib's thread guard.
-        let handle = glib::spawn_future_local(async move {
+        let handle = crate::ui_exec::spawn_local(async move {
             let mut last_playlist_progress_refresh: Option<Instant> = None;
             while let Some(msg) = rx.recv().await {
                 let Some(this) = weak.upgrade() else {
@@ -584,19 +537,12 @@ impl DownloadManager {
                                 let dir = item.dest_dir().to_string();
                                 let listing_dir = dir.clone();
                                 drop(this);
-                                let existing = match gio::spawn_blocking(move || {
+                                let existing = crate::ui_exec::spawn_blocking(move || {
                                     crate::video_staging::dir_file_names(std::path::Path::new(
                                         &listing_dir,
                                     ))
                                 })
-                                .await
-                                {
-                                    Ok(names) => names,
-                                    Err(error) => {
-                                        tracing::warn!(error = ?error, dir = %dir, "finished-name directory listing failed");
-                                        Vec::new()
-                                    }
-                                };
+                                .await;
                                 let Some(this) = weak.upgrade() else {
                                     done = true;
                                     break;
@@ -633,7 +579,7 @@ impl DownloadManager {
                                             let after_move_hook =
                                                 this.final_name_after_move_hook.borrow_mut().take();
                                             drop(this);
-                                            let worker_result = gio::spawn_blocking(move || {
+                                            let worker_result = crate::ui_exec::spawn_blocking(move || {
                                                 let adopted = Self::adopt_final_name_candidates(
                                                     &worker_old_path,
                                                     &worker_dir,
@@ -646,17 +592,7 @@ impl DownloadManager {
                                                 adopted
                                             })
                                             .await;
-                                            let adopted = match worker_result {
-                                                Ok(name) => name,
-                                                Err(error) => {
-                                                    tracing::warn!(
-                                                        item_id = id,
-                                                        error = ?error,
-                                                        "finished-name rename worker failed"
-                                                    );
-                                                    None
-                                                }
-                                            };
+                                            let adopted = worker_result;
                                             let Some(this) = weak.upgrade() else {
                                                 // The manager is gone. Restore the original path
                                                 // when possible rather than leaving an untracked move.
@@ -664,14 +600,14 @@ impl DownloadManager {
                                                     let moved_path = std::path::Path::new(&dir)
                                                         .join(&final_name);
                                                     let rollback_old_path = old_path.clone();
-                                                    let rollback = gio::spawn_blocking(move || {
+                                                    let rollback = crate::ui_exec::spawn_blocking(move || {
                                                         rename_noreplace(
                                                             &moved_path,
                                                             &rollback_old_path,
                                                         )
                                                     })
                                                     .await;
-                                                    if !matches!(rollback, Ok(Ok(()))) {
+                                                    if !matches!(rollback, Ok(())) {
                                                         item.set_filename(final_name);
                                                     }
                                                 }
@@ -695,14 +631,14 @@ impl DownloadManager {
                                                     let rollback_moved_path = moved_path.clone();
                                                     let rollback_old_path = old_path.clone();
                                                     drop(this);
-                                                    let rollback = gio::spawn_blocking(move || {
+                                                    let rollback = crate::ui_exec::spawn_blocking(move || {
                                                         rename_noreplace(
                                                             &rollback_moved_path,
                                                             &rollback_old_path,
                                                         )
                                                     })
                                                     .await;
-                                                    if !matches!(rollback, Ok(Ok(())))
+                                                    if !matches!(rollback, Ok(()))
                                                         && update_detached_path
                                                     {
                                                         item.set_filename(final_name);
@@ -759,8 +695,8 @@ impl DownloadManager {
                                 this.notify_finished(&item, Ok(()));
                             }
                             if keep_server_date && mtime.is_some() {
-                                glib::spawn_future_local(async move {
-                                    let _ = gio::spawn_blocking(move || {
+                                crate::ui_exec::spawn_local(async move {
+                                    let _ = crate::ui_exec::spawn_blocking(move || {
                                         if let Some(time) = mtime
                                             && let Ok(file) = std::fs::File::open(&finished_path)
                                         {
@@ -871,20 +807,14 @@ impl DownloadManager {
                         // ownership marker before switching the row to yt-dlp.
                         let directory = std::path::PathBuf::from(item.dest_dir());
                         let manifest_id = id;
-                        let cleanup = gio::spawn_blocking(move || {
+                        let cleanup = crate::ui_exec::spawn_blocking(move || {
                             crate::video_staging::clean_manifest_staging_files(
                                 &directory,
                                 manifest_id,
                             );
                         });
                         drop(this);
-                        if let Err(error) = cleanup.await {
-                            tracing::warn!(
-                                item_id = id,
-                                error = ?error,
-                                "native manifest staging cleanup failed before yt-dlp fallback"
-                            );
-                        }
+                        cleanup.await;
                         let Some(this) = weak.upgrade() else {
                             done = true;
                             break;
@@ -1174,7 +1104,7 @@ impl DownloadManager {
                             this.reserve_dest(&path);
                             let worker_path = path.clone();
                             drop(this);
-                            let truncation = gio::spawn_blocking(move || {
+                            let truncation = crate::ui_exec::spawn_blocking(move || {
                                 truncate_to_prefix_owned(&worker_path, &state, expected)
                             })
                             .await;
@@ -1188,13 +1118,13 @@ impl DownloadManager {
                                 break;
                             }
                             match truncation {
-                                Ok(Ok(PrefixTruncation::CompletedPrefix)) => {
+                                Ok(PrefixTruncation::CompletedPrefix) => {
                                     this.release_dest(&path);
                                     this.start_next();
                                     drop(this);
                                     let _ = ack.send(Ok(false));
                                 }
-                                Ok(Ok(PrefixTruncation::ResetFromZero(file))) => {
+                                Ok(PrefixTruncation::ResetFromZero(file)) => {
                                     if let Some(state) =
                                         this.segment_state.borrow_mut().get_mut(&id)
                                     {
@@ -1203,7 +1133,7 @@ impl DownloadManager {
                                     this.persist_queue();
                                     let reset_path = path.clone();
                                     drop(this);
-                                    let reset = gio::spawn_blocking(move || {
+                                    let reset = crate::ui_exec::spawn_blocking(move || {
                                         truncate_open_file_to_zero_owned(
                                             file,
                                             &reset_path,
@@ -1221,16 +1151,16 @@ impl DownloadManager {
                                         break;
                                     }
                                     match reset {
-                                        Ok(Ok(())) => {
+                                        Ok(()) => {
                                             this.start_next();
                                             drop(this);
                                             let _ = ack.send(Ok(true));
                                         }
-                                        Ok(Err(PrefixTruncationError::Destination(problem))) => {
+                                        Err(PrefixTruncationError::Destination(problem)) => {
                                             drop(this);
                                             let _ = ack.send(Err(problem));
                                         }
-                                        Ok(Err(PrefixTruncationError::Io(error))) => {
+                                        Err(PrefixTruncationError::Io(error)) => {
                                             tracing::warn!(
                                                 path = %path.display(),
                                                 error = %error,
@@ -1240,40 +1170,19 @@ impl DownloadManager {
                                             drop(this);
                                             let _ = ack.send(Ok(false));
                                         }
-                                        Err(error) => {
-                                            tracing::warn!(
-                                                path = %path.display(),
-                                                error = ?error,
-                                                "segmented destination zero-reset worker failed"
-                                            );
-                                            this.start_next();
-                                            drop(this);
-                                            let _ = ack.send(Ok(false));
-                                        }
                                     }
                                 }
-                                Ok(Err(PrefixTruncationError::Destination(problem))) => {
+                                Err(PrefixTruncationError::Destination(problem)) => {
                                     this.release_dest(&path);
                                     drop(this);
                                     let _ = ack.send(Err(problem));
                                 }
-                                Ok(Err(PrefixTruncationError::Io(error))) => {
+                                Err(PrefixTruncationError::Io(error)) => {
                                     this.release_dest(&path);
                                     tracing::warn!(
                                         path = %path.display(),
                                         error = %error,
                                         "could not truncate segmented destination to its completed prefix"
-                                    );
-                                    this.start_next();
-                                    drop(this);
-                                    let _ = ack.send(Ok(false));
-                                }
-                                Err(error) => {
-                                    this.release_dest(&path);
-                                    tracing::warn!(
-                                        path = %path.display(),
-                                        error = ?error,
-                                        "segmented destination truncation worker failed"
                                     );
                                     this.start_next();
                                     drop(this);
@@ -1294,7 +1203,7 @@ impl DownloadManager {
                             this.reserve_dest(&path);
                             let worker_path = path.clone();
                             drop(this);
-                            let truncation = gio::spawn_blocking(move || {
+                            let truncation = crate::ui_exec::spawn_blocking(move || {
                                 truncate_to_prefix_owned(&worker_path, &state, expected)
                             })
                             .await;
@@ -1308,7 +1217,7 @@ impl DownloadManager {
                                 break;
                             }
                             match truncation {
-                                Ok(Ok(PrefixTruncation::CompletedPrefix)) => {
+                                Ok(PrefixTruncation::CompletedPrefix) => {
                                     this.release_dest(&path);
                                     this.segment_state.borrow_mut().remove(&id);
                                     this.persist_queue();
@@ -1316,12 +1225,12 @@ impl DownloadManager {
                                     drop(this);
                                     ack.send(Ok(())).await.ok();
                                 }
-                                Ok(Ok(PrefixTruncation::ResetFromZero(file))) => {
+                                Ok(PrefixTruncation::ResetFromZero(file)) => {
                                     this.segment_state.borrow_mut().remove(&id);
                                     this.persist_queue();
                                     let reset_path = path.clone();
                                     drop(this);
-                                    let reset = gio::spawn_blocking(move || {
+                                    let reset = crate::ui_exec::spawn_blocking(move || {
                                         truncate_open_file_to_zero_owned(
                                             file,
                                             &reset_path,
@@ -1339,16 +1248,16 @@ impl DownloadManager {
                                         break;
                                     }
                                     match reset {
-                                        Ok(Ok(())) => {
+                                        Ok(()) => {
                                             this.start_next();
                                             drop(this);
                                             ack.send(Ok(())).await.ok();
                                         }
-                                        Ok(Err(PrefixTruncationError::Destination(problem))) => {
+                                        Err(PrefixTruncationError::Destination(problem)) => {
                                             drop(this);
                                             ack.send(Err(problem)).await.ok();
                                         }
-                                        Ok(Err(PrefixTruncationError::Io(error))) => {
+                                        Err(PrefixTruncationError::Io(error)) => {
                                             tracing::warn!(
                                                 path = %path.display(),
                                                 error = %error,
@@ -1360,40 +1269,19 @@ impl DownloadManager {
                                             // must not be adopted by a later single-stream retry.
                                             break;
                                         }
-                                        Err(error) => {
-                                            tracing::warn!(
-                                                path = %path.display(),
-                                                error = ?error,
-                                                "segmented-file zero-reset worker failed before single-stream fallback"
-                                            );
-                                            this.invalidate_started_destination(id);
-                                            break;
-                                        }
                                     }
                                 }
-                                Ok(Err(PrefixTruncationError::Destination(problem))) => {
+                                Err(PrefixTruncationError::Destination(problem)) => {
                                     this.release_dest(&path);
                                     drop(this);
                                     ack.send(Err(problem)).await.ok();
                                 }
-                                Ok(Err(PrefixTruncationError::Io(error))) => {
+                                Err(PrefixTruncationError::Io(error)) => {
                                     this.release_dest(&path);
                                     tracing::warn!(
                                         path = %path.display(),
                                         error = %error,
                                         "could not truncate segmented file before single-stream fallback"
-                                    );
-                                    this.segment_state.borrow_mut().remove(&id);
-                                    this.invalidate_started_destination(id);
-                                    this.persist_queue();
-                                    break;
-                                }
-                                Err(error) => {
-                                    this.release_dest(&path);
-                                    tracing::warn!(
-                                        path = %path.display(),
-                                        error = ?error,
-                                        "segmented-file truncation worker failed before single-stream fallback"
                                     );
                                     this.segment_state.borrow_mut().remove(&id);
                                     this.invalidate_started_destination(id);
@@ -2029,7 +1917,7 @@ impl DownloadManager {
         let this = self.clone();
         let item_c = item.clone();
         let total = item.gallery_file_count();
-        gtk4::glib::spawn_future_local(async move {
+        crate::ui_exec::spawn_local(async move {
             let mut last_progress_refresh = Instant::now();
             let mut received_finished = false;
             while let Some(msg) = rx.recv().await {
@@ -2239,29 +2127,25 @@ impl DownloadManager {
         if !self.notifications_enabled() {
             return;
         }
-        if let Some(app) = gio::Application::default() {
-            let ok = result.is_ok();
-            let n = gio::Notification::new(&if ok {
-                gettext("Download finished")
-            } else {
-                gettext("Download failed")
-            });
-            let mut body = if ok {
-                item.filename().to_string()
-            } else {
-                format!(
-                    "{} → {}",
-                    item.filename(),
-                    item.file_path().to_string_lossy()
-                )
-            };
-            if let Err(h) = result {
-                body.push_str(&format!("\n{h}"));
-            }
-            n.set_body(Some(&body));
-            n.set_default_action_and_target_value("app.present", None);
-            app.send_notification(Some(&format!("dl-{}", item.id())), &n);
+        let ok = result.is_ok();
+        let title = if ok {
+            gettext("Download finished")
+        } else {
+            gettext("Download failed")
+        };
+        let mut body = if ok {
+            item.filename().to_string()
+        } else {
+            format!(
+                "{} → {}",
+                item.filename(),
+                item.file_path().to_string_lossy()
+            )
+        };
+        if let Err(h) = result {
+            body.push_str(&format!("\n{h}"));
         }
+        crate::xdg::notify(&title, &body);
     }
 }
 

@@ -18,12 +18,22 @@ use std::time::{Duration, Instant};
 /// Jittered exponential backoff for retryable failures: `capped_ms = min(60_000, 500 * 2^(failures-1))`,
 /// full jitter via GLib's RNG (no `rand` dependency). `failures` is 1-based.
 /// Worst case per episode ~1.5s (500ms + 1s across the two retries `tries` allows).
+fn random_inclusive(max: u64) -> u64 {
+    let mut bytes = [0u8; 8];
+    let _ = getrandom::fill(&mut bytes);
+    if max == u64::MAX {
+        u64::from_le_bytes(bytes)
+    } else {
+        u64::from_le_bytes(bytes) % (max + 1)
+    }
+}
+
 pub(crate) fn backoff_delay(failures: u32) -> Duration {
     // Cap the exponent before shifting: 500ms * 2^7 = 64s > 60s ceiling,
     // so higher exponents are indistinguishable after the min().
     let exponent = failures.saturating_sub(1).min(7);
     let capped_ms = std::cmp::min(60_000u64, 500u64 << exponent);
-    let sleep_ms = glib::random_int_range(0, capped_ms as i32 + 1) as u64;
+    let sleep_ms = random_inclusive(capped_ms);
     Duration::from_millis(sleep_ms)
 }
 

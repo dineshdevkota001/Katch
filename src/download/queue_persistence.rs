@@ -6,7 +6,6 @@ use super::{
 };
 #[cfg(not(test))]
 use crate::runtime::tokio_rt;
-use gtk4::glib;
 use std::sync::atomic::Ordering;
 #[cfg(not(test))]
 use std::time::Duration;
@@ -19,9 +18,7 @@ impl DownloadManager {
         {
             return std::path::PathBuf::from(p);
         }
-        let mut dir = glib::user_data_dir();
-        dir.push("katch");
-        dir.join("queue.json")
+        crate::xdg::data_dir().join("katch").join("queue.json")
     }
 
     /// Remove stale `queue.json.tmp.*` files left by crashed writes.
@@ -328,14 +325,9 @@ mod referrer_persistence_tests {
     use super::DownloadManager;
     use crate::download_row::DownloadItem;
     use crate::download_store::StoredQueue;
-    use gtk4::gio;
-
     #[test]
     fn serialized_queue_contains_only_the_source_origin() {
-        let manager = DownloadManager::new(
-            gio::ListStore::new::<DownloadItem>(),
-            crate::settings::AppSettings::new(),
-        );
+        let manager = DownloadManager::new(crate::settings::AppSettings::new());
         let item = DownloadItem::new(
             11,
             "https://media.example.test/file",
@@ -364,10 +356,7 @@ mod referrer_persistence_tests {
 
     #[test]
     fn gallery_payload_persistence_uses_the_sanitized_queue_row_referer() {
-        let manager = DownloadManager::new(
-            gio::ListStore::new::<DownloadItem>(),
-            crate::settings::AppSettings::new(),
-        );
+        let manager = DownloadManager::new(crate::settings::AppSettings::new());
         let item = DownloadItem::new(
             42,
             "https://gallery.example.test/collection",

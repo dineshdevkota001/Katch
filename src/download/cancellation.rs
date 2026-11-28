@@ -3,8 +3,6 @@
 use super::{
     AttemptGate, DownloadItem, DownloadManager, DownloadStatus, PendingDiscard, Stop, wake_queue,
 };
-use gtk4::gio::prelude::*;
-use gtk4::{gio, glib};
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -57,20 +55,15 @@ impl DownloadManager {
     fn schedule_partial_cleanup(self: &Rc<Self>, path: std::path::PathBuf) {
         self.reserve_dest(&path);
         let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
+        crate::ui_exec::spawn_local(async move {
             let worker_path = path.clone();
-            match gio::spawn_blocking(move || std::fs::remove_file(worker_path)).await {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Ok(Err(e)) => tracing::warn!(
+            match crate::ui_exec::spawn_blocking(move || std::fs::remove_file(worker_path)).await {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => tracing::warn!(
                     path = %path.display(),
                     error = %e,
                     "could not remove cancelled segmented partial"
-                ),
-                Err(e) => tracing::warn!(
-                    path = %path.display(),
-                    error = ?e,
-                    "partial cleanup worker failed"
                 ),
             }
             if let Some(manager) = weak.upgrade() {
@@ -230,7 +223,7 @@ impl DownloadManager {
         let pump_dest = dest.clone();
         let (pump_path_tx, pump_path_rx) = tokio::sync::oneshot::channel();
         if let Some(pump) = pump {
-            glib::spawn_future_local(async move {
+            crate::ui_exec::spawn_local(async move {
                 let _ = pump.await;
                 let final_dest = pump_item
                     .map(|item| item.file_path())

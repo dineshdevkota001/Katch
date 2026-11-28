@@ -2,9 +2,6 @@
 
 use super::{DownloadItem, DownloadManager};
 use gettextrs::gettext;
-use gtk4::gio;
-use gtk4::gio::prelude::*;
-use gtk4::glib;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 
@@ -91,11 +88,7 @@ enum DeleteOperation {
 /// Trash one path. Missing files are harmless: a completed row may have been
 /// deleted externally since it was last refreshed.
 fn trash_path(path: &std::path::Path, display_name: &str) -> Result<(), String> {
-    match gio::File::for_path(path).trash(gio::Cancellable::NONE) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind::<gio::IOErrorEnum>() == Some(gio::IOErrorEnum::NotFound) => Ok(()),
-        Err(e) => Err(format!("Could not move {display_name} to Trash: {e}")),
-    }
+    crate::xdg::trash_path(path).map_err(|e| format!("Could not move {display_name} to Trash: {e}"))
 }
 
 /// Execute a prepared delete without touching any GTK object. This job may
@@ -142,7 +135,7 @@ fn schedule_trash_completion(
     completion: tokio::sync::oneshot::Sender<Result<(), String>>,
     worker_lease: OperationLockLease,
 ) {
-    glib::idle_add_once(move || {
+    crate::ui_exec::idle_add(move || {
         let _keep_lease_until_commit = &worker_lease;
         if result.is_ok()
             && let Some(expected_locks) = locks.upgrade()

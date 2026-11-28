@@ -37,7 +37,12 @@ fn state_root() -> PathBuf {
     #[cfg(not(test))]
     {
         xdg_dir("XDG_STATE_HOME")
-            .unwrap_or_else(|| glib::home_dir().join(".local/state"))
+            .unwrap_or_else(|| {
+                std::env::var_os("HOME")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
+                    .join(".local/state")
+            })
             .join("katch")
     }
 }

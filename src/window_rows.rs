@@ -1964,8 +1964,7 @@ mod group_row_tests {
             std::env::set_var("GSETTINGS_BACKEND", "memory");
         }
 
-        let store = gio::ListStore::new::<DownloadItem>();
-        let manager = DownloadManager::new(store.clone(), crate::settings::AppSettings::new());
+        let manager = DownloadManager::new(crate::settings::AppSettings::new());
         let owner = DownloadItem::new(9, "https://example.com/course", "Course playlist", "/tmp");
         owner.set_is_collection_owner(true);
         owner.set_status(DownloadStatus::Done);
@@ -1973,13 +1972,13 @@ mod group_row_tests {
             crate::download_store::DownloadGroup::try_new(owner.id(), "Course playlist")
                 .expect("valid collection identity");
         owner.set_group(Some(membership.clone()));
-        store.append(&owner);
+        manager.store().append(&owner);
 
         let child = DownloadItem::new(10, "https://example.com/lesson", "Lesson.mp4", "/tmp");
         child.set_is_collection_child(true);
         child.set_group(Some(membership));
         child.set_status(DownloadStatus::Done);
-        store.append(&child);
+        manager.store().append(&child);
 
         let toasts = Rc::new(adw::ToastOverlay::new());
         let group = build_download_group_row("Course playlist", &manager, &toasts);
@@ -2045,9 +2044,7 @@ mod group_row_tests {
             std::env::set_var("GSETTINGS_BACKEND", "memory");
         }
 
-        let manager = DownloadManager::new(
-            gio::ListStore::new::<DownloadItem>(),
-            crate::settings::AppSettings::new(),
+        let manager = DownloadManager::new(crate::settings::AppSettings::new(),
         );
         let toasts = Rc::new(adw::ToastOverlay::new());
         let group = build_download_group_row("Course playlist", &manager, &toasts);

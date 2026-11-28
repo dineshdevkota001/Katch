@@ -456,8 +456,7 @@ pub fn setup(app: &adw::Application) {
             });
 
             let settings = AppSettings::new();
-            let store = gio::ListStore::new::<crate::download::DownloadItem>();
-            let manager = DownloadManager::new(store, settings.clone());
+            let manager = DownloadManager::new(settings.clone());
             let publish_sweep_dir = std::path::PathBuf::from(manager.effective_download_dir());
             let publish_sweep = crate::runtime::tokio_rt().spawn_blocking(move || {
                 crate::manifest_publish::sweep_stale_publish_temporaries(
@@ -1086,9 +1085,7 @@ mod tests {
     #[test]
     fn auto_add_public_direct_handoff_reaches_queue_and_reports_queued() {
         let (settings, queue_file) = auto_add_test_settings(true, "enabled");
-        let manager = DownloadManager::new(
-            gio::ListStore::new::<crate::download::DownloadItem>(),
-            settings.clone(),
+        let manager = DownloadManager::new(settings.clone(),
         );
         let uri = "https://example.com/file.zip".parse::<url::Url>().unwrap();
 
@@ -1108,7 +1105,7 @@ mod tests {
             let item = manager
                 .store()
                 .item(0)
-                .and_downcast::<crate::download::DownloadItem>()
+                
                 .expect("the handoff created a download row");
             assert_eq!(item.url(), uri.as_str());
             assert_eq!(item.status(), crate::download::DownloadStatus::Queued);
@@ -1129,9 +1126,7 @@ mod tests {
     #[test]
     fn auto_add_disabled_keeps_direct_handoff_behind_confirmation() {
         let (settings, queue_file) = auto_add_test_settings(false, "disabled");
-        let manager = DownloadManager::new(
-            gio::ListStore::new::<crate::download::DownloadItem>(),
-            settings.clone(),
+        let manager = DownloadManager::new(settings.clone(),
         );
         let uri = "https://example.com/file.zip".parse::<url::Url>().unwrap();
 
@@ -1166,9 +1161,7 @@ mod tests {
     #[test]
     fn auto_add_still_requires_confirmation_for_private_direct_handoffs() {
         let (settings, queue_file) = auto_add_test_settings(true, "private");
-        let manager = DownloadManager::new(
-            gio::ListStore::new::<crate::download::DownloadItem>(),
-            settings.clone(),
+        let manager = DownloadManager::new(settings.clone(),
         );
         let uri = "http://192.168.1.1/file.zip".parse::<url::Url>().unwrap();
 

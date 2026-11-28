@@ -1,8 +1,8 @@
 //! Scheduled-download wakeups and due-item promotion.
 
 use super::{DownloadManager, DownloadStatus};
-use gtk4::glib;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 impl DownloadManager {
     /// Arm a one-shot wake for the earliest scheduled row. A one-minute
@@ -27,9 +27,7 @@ impl DownloadManager {
     }
 
     fn arm_scheduler_timer(self: &Rc<Self>) {
-        if let Some(id) = self.scheduler_source.take() {
-            id.remove();
-        }
+        self.scheduler_source.replace(None);
         if !self.settings.scheduled_downloads_enabled() {
             return;
         }
@@ -42,29 +40,27 @@ impl DownloadManager {
             return;
         };
 
-        let now = glib::DateTime::now_local()
-            .map(|dt| dt.to_unix())
-            .unwrap_or(0);
+        let now = crate::ui_exec::unix_now();
         const CLOCK_CHANGE_RECHECK_SECS: i64 = 60;
         let delay = next_due
             .saturating_sub(now)
-            .clamp(1, CLOCK_CHANGE_RECHECK_SECS) as u32;
+            .clamp(1, CLOCK_CHANGE_RECHECK_SECS) as u64;
         let weak = Rc::downgrade(self);
-        let id = glib::timeout_add_seconds_local_once(delay, move || {
+        crate::ui_exec::spawn_local(async move {
+            tokio::time::sleep(Duration::from_secs(delay)).await;
             if let Some(manager) = weak.upgrade() {
                 manager.scheduler_source.borrow_mut().take();
                 manager.check_scheduled();
                 manager.arm_scheduler_timer();
             }
         });
-        self.scheduler_source.replace(Some(id));
+        self.scheduler_source
+            .replace(Some(Instant::now() + Duration::from_secs(delay)));
     }
 
     /// Stop the schedule checker entirely: remove its source and change hook.
     pub fn stop_scheduler(&self) {
-        if let Some(id) = self.scheduler_source.take() {
-            id.remove();
-        }
+        self.scheduler_source.borrow_mut().take();
         self.scheduler_refresh.borrow_mut().take();
     }
 
@@ -81,9 +77,7 @@ impl DownloadManager {
 
     /// Queue scheduled downloads whose time has arrived.
     pub(crate) fn check_scheduled(self: &Rc<Self>) {
-        let now = glib::DateTime::now_local()
-            .map(|dt| dt.to_unix())
-            .unwrap_or(0);
+        let now = crate::ui_exec::unix_now();
         let due_items: Vec<_> = self
             .items()
             .filter(|item| item.status() == DownloadStatus::Scheduled && item.scheduled_at() <= now)
@@ -98,6 +92,20 @@ impl DownloadManager {
         for item in due_items {
             item.set_status(DownloadStatus::Queued);
             item.set_scheduled_at(0);
+        }
+    }
+
+    /// Poll a due scheduler tick. Tests that drive `poll_tasks` also call this
+    /// when they need an immediate Instant-based check.
+    pub fn poll_scheduler(self: &Rc<Self>) {
+        let due = self
+            .scheduler_source
+            .borrow()
+            .is_some_and(|deadline| Instant::now() >= deadline);
+        if due {
+            self.scheduler_source.borrow_mut().take();
+            self.check_scheduled();
+            self.arm_scheduler_timer();
         }
     }
 }

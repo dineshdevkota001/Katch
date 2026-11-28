@@ -30,7 +30,7 @@ pub(crate) fn parse_rate(s: &str) -> Option<u64> {
     Some(bytes_per_second as u64)
 }
 
-/// Live cap in bytes/sec (0 = unlimited), one atomic for all engines; `gio::Settings` is main-thread-only, hence the hop.
+/// Live cap in bytes/sec (0 = unlimited), one atomic for all engines; settings writes hop here from the UI thread.
 static LIVE_RATE_LIMIT: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn publish_rate_limit(settings: &crate::settings::AppSettings) {

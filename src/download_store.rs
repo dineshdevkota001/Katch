@@ -1,13 +1,58 @@
 //! Queue persistence: row status, versioned queue file and stored items.
 
 use crate::download_pieces::SegmentState;
+use crate::download_row::DownloadItem;
 use gettextrs::gettext;
-use gtk4::glib;
+use std::cell::RefCell;
+use std::rc::Rc;
 
-#[derive(
-    Debug, Default, Clone, Copy, PartialEq, Eq, glib::Enum, serde::Serialize, serde::Deserialize,
-)]
-#[enum_type(name = "KatchDownloadStatus")]
+/// In-memory download list (replaces `gio::ListStore`).
+#[derive(Clone)]
+pub struct ItemStore {
+    items: Rc<RefCell<Vec<DownloadItem>>>,
+}
+
+impl ItemStore {
+    pub fn new() -> Self {
+        Self {
+            items: Rc::new(RefCell::new(Vec::new())),
+        }
+    }
+
+    pub fn n_items(&self) -> u32 {
+        self.items.borrow().len() as u32
+    }
+
+    pub fn item(&self, i: u32) -> Option<DownloadItem> {
+        self.items.borrow().get(i as usize).cloned()
+    }
+
+    pub fn append(&self, item: &DownloadItem) {
+        self.items.borrow_mut().push(item.clone());
+    }
+
+    pub fn remove(&self, i: u32) {
+        let mut items = self.items.borrow_mut();
+        let index = i as usize;
+        if index < items.len() {
+            items.remove(index);
+        }
+    }
+
+    pub fn insert(&self, i: u32, item: &DownloadItem) {
+        let mut items = self.items.borrow_mut();
+        let index = (i as usize).min(items.len());
+        items.insert(index, item.clone());
+    }
+}
+
+impl Default for ItemStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DownloadStatus {
     #[default]

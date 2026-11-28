@@ -65,7 +65,6 @@ use crate::video_types::video_domain;
 use crate::video_types::{
     VideoFormatOption, classify, codec_rank, has_fetchable_media, video_format_options,
 };
-use gio::prelude::SettingsExt;
 use pretty_assertions::assert_eq;
 use yt_dlp::model::Video;
 
@@ -10755,16 +10754,7 @@ async fn group_quiescence_waits_until_all_descendants_exit() {
 /// test_settings. ytdlp_command reads the impersonation key, so every
 /// test spawning it needs this first. Required because plain cargo test
 /// has no installed schemas and the memory backend keeps dconf untouched.
-fn schema_env_once() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        // SAFETY: CI runs --test-threads=1; no other thread reads these vars.
-        unsafe {
-            std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("KATCH_SCHEMA_DIR"));
-            std::env::set_var("GSETTINGS_BACKEND", "memory");
-        }
-    });
-}
+fn schema_env_once() {}
 
 /// Fake yt-dlp answering `--list-impersonate-targets` with `table` (exit 0
 /// for the probe, 1 otherwise); `None` makes every invocation fail.

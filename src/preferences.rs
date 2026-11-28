@@ -64,16 +64,14 @@ fn mark_rate_row(live: &adw::EntryRow) {
 /// unreachable in the sandbox, show the `flatpak override` command as a
 /// copyable action row. Re-runs on dialog open and `COOKIES_BROWSER` changes;
 /// overrides apply only at sandbox startup, so a companion row tells the user
-/// to restart. Takes `&gio::Settings` because that is what `connect_changed`
+/// to restart. Takes `&AppSettings` because that is what `connect_changed`
 /// hands the signal.
 fn sync_cookies_override_row(
     row: &adw::ActionRow,
     restart_row: &adw::ActionRow,
-    settings: &gio::Settings,
+    settings: &crate::settings::AppSettings,
 ) {
-    let browser = settings
-        .string(crate::settings::key::COOKIES_BROWSER)
-        .to_string();
+    let browser = settings.cookies_browser();
     let flatpak = crate::video_tools::in_flatpak();
     let row = row.downgrade();
     let restart_row = restart_row.downgrade();
@@ -101,7 +99,7 @@ fn sync_cookies_override_row(
         };
         // Ignore stale results when the setting changed while the scan ran.
         if settings
-            .string(crate::settings::key::COOKIES_BROWSER)
+            .cookies_browser()
             .as_str()
             != browser.as_str()
         {

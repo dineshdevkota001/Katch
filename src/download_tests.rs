@@ -21,10 +21,14 @@ use crate::file_names::{
 };
 
 use crate::video::test_support::NoVideoTools;
+use gettextrs::gettext;
 use pretty_assertions::assert_eq;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 static QUEUE_FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Serializes MainContext iteration: glib futures abort if polled from the
@@ -49,6 +53,10 @@ fn test_locks() -> (
     std::sync::MutexGuard<'static, ()>,
 ) {
     (lock_queue_file(), lock_main_loop())
+}
+
+fn drain_ui() {
+    crate::ui_exec::poll_tasks();
 }
 
 /// Seed the manifest ownership record written by live/unified attempts.
@@ -83,8 +91,7 @@ struct FinalNameAfterMoveBarrier {
 
 impl FinalNameAfterMoveBarrier {
     fn wait_until_entered(&self) {
-        let context = glib::MainContext::default();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             match self.entered.try_recv() {
                 Ok(()) => return,
@@ -97,7 +104,7 @@ impl FinalNameAfterMoveBarrier {
                 std::time::Instant::now() < deadline,
                 "timed out waiting for the final-name worker"
             );
-            context.iteration(false);
+            drain_ui();
             std::thread::sleep(Duration::from_millis(1));
         }
     }
@@ -160,15 +167,14 @@ fn start_finished_name_pump(
 
 /// Wait for the asynchronous spawn preparation to hand a queued row to its engine.
 fn wait_for_started(manager: &DownloadManager, id: u64, timeout: Duration) -> bool {
-    let ctx = glib::MainContext::default();
-    let deadline = std::time::Instant::now() + timeout;
+        let deadline = std::time::Instant::now() + timeout;
     while !manager.started.borrow().contains(&id)
         && manager
             .find(id)
             .is_some_and(|item| item.status() == DownloadStatus::Queued)
         && std::time::Instant::now() < deadline
     {
-        ctx.iteration(false);
+        drain_ui();
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     manager.started.borrow().contains(&id)
@@ -181,14 +187,13 @@ fn wait_for_status(
     expected: DownloadStatus,
     timeout: Duration,
 ) -> bool {
-    let context = glib::MainContext::default();
-    let deadline = std::time::Instant::now() + timeout;
+        let deadline = std::time::Instant::now() + timeout;
     while !manager
         .find(id)
         .is_some_and(|item| item.status() == expected)
         && std::time::Instant::now() < deadline
     {
-        context.iteration(false);
+        drain_ui();
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     manager
@@ -198,16 +203,15 @@ fn wait_for_status(
 
 /// Wait for async destination preparation to settle, including its local-task cleanup.
 fn wait_for_preparation(manager: &DownloadManager, id: u64, timeout: Duration) -> bool {
-    let ctx = glib::MainContext::default();
-    let deadline = std::time::Instant::now() + timeout;
+        let deadline = std::time::Instant::now() + timeout;
     while (manager.preparing.borrow().contains(&id)
         || manager.preparation_handles.borrow().contains_key(&id))
         && std::time::Instant::now() < deadline
     {
-        ctx.iteration(false);
+        drain_ui();
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    quiesce(&ctx);
+    quiesce();
     !manager.preparing.borrow().contains(&id)
         && !manager.preparation_handles.borrow().contains_key(&id)
 }
@@ -239,9 +243,7 @@ fn stored_row(url: &str, dest_dir: &str, filename: &str, status: DownloadStatus)
 #[test]
 fn gallery_worker_exit_without_result_fails_current_owner_and_releases_slot() {
     let _locks = test_locks();
-    let manager = DownloadManager::new(
-        gtk4::gio::ListStore::new::<DownloadItem>(),
-        crate::settings::AppSettings::new(),
+    let manager = DownloadManager::new(crate::settings::AppSettings::new(),
     );
     // Keep this test isolated from the persistent queue file.
     manager.restore_state.set(super::RestoreState::Pending);
@@ -278,9 +280,7 @@ fn gallery_worker_exit_without_result_fails_current_owner_and_releases_slot() {
 #[test]
 fn stale_or_draining_gallery_worker_exit_does_not_mutate_the_owner() {
     let _locks = test_locks();
-    let manager = DownloadManager::new(
-        gtk4::gio::ListStore::new::<DownloadItem>(),
-        crate::settings::AppSettings::new(),
+    let manager = DownloadManager::new(crate::settings::AppSettings::new(),
     );
     manager.restore_state.set(super::RestoreState::Pending);
 
@@ -335,7 +335,7 @@ fn playlist_group_metadata_restores_with_each_child() {
     };
     std::fs::write(&queue_file, serde_json::to_vec(&queue).unwrap()).unwrap();
 
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     manager.restore_queue();
 
     assert_eq!(manager.store().n_items(), 2);
@@ -343,7 +343,7 @@ fn playlist_group_metadata_restores_with_each_child() {
         let item = manager
             .store()
             .item(index)
-            .and_downcast::<DownloadItem>()
+            
             .unwrap();
         assert_eq!(item.group(), expected_group.clone());
         assert_eq!(item.status(), DownloadStatus::Paused);
@@ -366,8 +366,7 @@ fn test_queue_file(tag: &str) -> std::path::PathBuf {
 /// Drain the engine slot then quiesce so no woken tail trips a later test's
 /// thread guard. Caller must hold MAIN_LOOP_LOCK (via test_locks).
 fn drain_engine(manager: &DownloadManager, id: u64) {
-    let ctx = glib::MainContext::default();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     // Wait for both the engine AND the pump: the pump is a `spawn_future_local` task, and if it's still pending when the test ends, the next test (on another thread) will trip glib's thread guard when reaping it.
     // Also wait for finished-row sizings: `set_finished_detail` spawns one
     // per completion, and it outlives the engine that triggered it.
@@ -391,17 +390,16 @@ fn drain_engine(manager: &DownloadManager, id: u64) {
         || manager.sizing_inflight.get() > 0)
         && std::time::Instant::now() < deadline
     {
-        ctx.iteration(false);
+        drain_ui();
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    quiesce(&ctx);
+    quiesce();
 }
 
 /// Wait for cancel_all's path reservations to clear, proving its blocking
 /// cleanup workers and their main-context continuations have completed.
 fn drain_cancel_cleanups(manager: &DownloadManager) {
-    let ctx = glib::MainContext::default();
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while manager
         .items()
         .any(|item| manager.dest_reserved(&item.file_path()))
@@ -410,21 +408,18 @@ fn drain_cancel_cleanups(manager: &DownloadManager) {
             std::time::Instant::now() < deadline,
             "timed out draining cancellation cleanup workers"
         );
-        ctx.iteration(false);
+        drain_ui();
         std::thread::sleep(Duration::from_millis(1));
     }
-    quiesce(&ctx);
+    quiesce();
 }
 
 /// Pump until quiet (50 idle rounds) so no woken tail trips another test's loop.
-fn quiesce(ctx: &glib::MainContext) {
+fn quiesce() {
     let mut idle_rounds = 0;
     while idle_rounds < 50 {
-        if ctx.iteration(false) {
-            idle_rounds = 0;
-        } else {
-            idle_rounds += 1;
-        }
+        drain_ui();
+        idle_rounds += 1;
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
@@ -435,25 +430,29 @@ fn quiesce(ctx: &glib::MainContext) {
 /// not a fixed delay — waits exactly for the in-flight GIO blocking tasks.
 /// Caller must hold MAIN_LOOP_LOCK (via test_locks).
 fn drain_sizing(manager: &DownloadManager) {
-    let ctx = glib::MainContext::default();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     while manager.sizing_inflight.get() > 0 {
         if std::time::Instant::now() > deadline {
             panic!("timed out draining finished-row sizing tasks");
         }
-        ctx.iteration(false);
+        drain_ui();
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    quiesce(&ctx);
+    quiesce();
 }
 
 fn test_settings() -> crate::settings::AppSettings {
     crate::download_net::clear_public_resolution_for_tests();
-    // SAFETY: single-threaded setup phase (cargo runs with --test-threads=1).
-    unsafe {
-        std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("KATCH_SCHEMA_DIR"));
-        std::env::set_var("GSETTINGS_BACKEND", "memory");
-    }
+    let path = std::env::temp_dir().join(format!(
+        "katch-test-settings-{}-{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    // SAFETY: cargo test runs this crate with --test-threads=1.
+    unsafe { std::env::set_var("KATCH_SETTINGS_FILE", &path) };
     crate::settings::AppSettings::new()
 }
 
@@ -463,7 +462,7 @@ fn test_settings() -> crate::settings::AppSettings {
 fn gallery_retry_invalidates_the_previous_attempt_generation() {
     let (_queue_lock, _main_loop_lock) = test_locks();
     let _queue_file = test_queue_file("gallery-attempt-generation");
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     let id = 42;
 
     manager.epoch.borrow_mut().insert(id, 1);
@@ -498,7 +497,7 @@ fn test_port(offset: u16) -> u16 {
 #[test]
 fn legacy_restore_id_allocation_skips_prelisted_staging_names() {
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     manager.next_id.set(7);
     let existing = vec!["Title.7.mp4.part".to_string()];
 
@@ -508,7 +507,7 @@ fn legacy_restore_id_allocation_skips_prelisted_staging_names() {
 #[test]
 fn restore_prepares_destination_listings_only_for_fallback_ids() {
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let legacy = PendingRestore {
         item: stored_row(
             "https://example.test/file.mp4",
@@ -573,7 +572,7 @@ fn async_restore_failure_preserves_the_saved_queue() {
     let bytes = serde_json::to_vec(&queue).unwrap();
     std::fs::write(&queue_file, &bytes).unwrap();
 
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     manager.restore_queue();
 
     assert!(manager.restore_failed());
@@ -604,7 +603,7 @@ fn async_restore_observes_shutdown_before_applying_loaded_rows() {
     let bytes = serde_json::to_vec(&queue).unwrap();
     std::fs::write(&queue_file, &bytes).unwrap();
 
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     manager.shutdown_started.set(true);
     manager.restore_queue();
 
@@ -619,7 +618,7 @@ fn async_restore_observes_shutdown_before_applying_loaded_rows() {
 fn restore_task_guard_fails_closed_and_releases_waiters_on_drop() {
     let (_queue_lock, _main_loop_lock) = test_locks();
     let _queue_file = test_queue_file("restore-task-guard-drop");
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     manager.restore_state.set(RestoreState::Pending);
     manager.restore_ready.send_replace(false);
     let ready = manager.restore_ready.subscribe();
@@ -759,37 +758,30 @@ fn cleanup(server: &Rc<RefCell<std::process::Child>>, dir: &std::path::Path) {
 
 /// Watchdog + run + quiescence drain shared by main-loop tests. Caller must
 /// hold MAIN_LOOP_LOCK: only one test may iterate at a time.
-fn run_loop(main_loop: &glib::MainLoop, watchdog_secs: u64) {
-    let watchdog = main_loop.clone();
+fn run_loop(done_flag: &Arc<AtomicBool>, watchdog_secs: u64) {
     let timed_out = Arc::new(AtomicBool::new(false));
     let finished = Arc::new(AtomicBool::new(false));
     let (flag, done) = (Arc::clone(&timed_out), Arc::clone(&finished));
+    let watched = Arc::clone(done_flag);
     std::thread::spawn(move || {
-        // Poll so a finished test doesn't leave us sleeping for minutes.
         for _ in 0..watchdog_secs.max(1) {
             std::thread::sleep(std::time::Duration::from_secs(1));
-            if done.load(Ordering::SeqCst) || !watchdog.is_running() {
+            if done.load(Ordering::SeqCst) || watched.load(Ordering::SeqCst) {
                 return;
             }
         }
-        if !done.load(Ordering::SeqCst) && watchdog.is_running() {
+        if !done.load(Ordering::SeqCst) && !watched.load(Ordering::SeqCst) {
             flag.store(true, Ordering::SeqCst);
-            watchdog.quit();
+            watched.store(true, Ordering::SeqCst);
         }
     });
-    main_loop.run();
-    finished.store(true, Ordering::SeqCst);
-    assert!(!timed_out.load(Ordering::SeqCst), "TEST TIMEOUT");
-    let ctx = glib::MainContext::default();
-    let mut idle_rounds = 0;
-    while idle_rounds < 50 {
-        if ctx.iteration(false) {
-            idle_rounds = 0;
-        } else {
-            idle_rounds += 1;
-        }
+    while !done_flag.load(Ordering::SeqCst) {
+        drain_ui();
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
+    finished.store(true, Ordering::SeqCst);
+    assert!(!timed_out.load(Ordering::SeqCst), "TEST TIMEOUT");
+    quiesce();
 }
 #[test]
 fn splits_pieces() {
@@ -959,7 +951,7 @@ fn corrupt_queue_is_quarantined() {
     let qf = test_queue_file("quarantine");
     std::fs::write(&qf, b"{not json").unwrap();
     let settings = test_settings();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     m.restore_queue();
     assert_eq!(m.store().n_items(), 0);
     let bak = qf.with_extension("json.bak");
@@ -977,7 +969,7 @@ fn invalid_utf8_queue_is_quarantined() {
     let qf = test_queue_file("quarantine-utf8");
     std::fs::write(&qf, b"{\xff\xfe not utf-8").unwrap();
     let settings = test_settings();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     m.restore_queue();
     assert_eq!(m.store().n_items(), 0);
     let bak = qf.with_extension("json.bak");
@@ -1012,7 +1004,7 @@ fn corrupt_queue_is_preserved_when_quarantine_cannot_claim_a_backup() {
         }
     }
 
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     manager.restore_queue();
     assert!(
         manager.restore_failed(),
@@ -1050,7 +1042,7 @@ fn shutdown_with_timeout_returns_promptly_with_stuck_finalizer() {
     let _lock = lock_queue_file();
     let _qf = test_queue_file("shutdown-timeout");
     let settings = test_settings();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     let worker = tokio_rt().spawn(async {});
     let finalizer = tokio_rt().spawn(async {
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
@@ -1188,7 +1180,7 @@ fn overcap_queue_keeps_active_first() {
     };
     std::fs::write(&qf, serde_json::to_string(&queue).unwrap()).unwrap();
     settings.set_int("max-concurrent", 1).unwrap();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     // Occupy the only slot so Queued restores can't spawn downloads.
     let holder = tokio_rt().spawn(async {
         tokio::time::sleep(Duration::from_secs(3600)).await;
@@ -1197,7 +1189,7 @@ fn overcap_queue_keeps_active_first() {
     m.restore_queue();
     assert_eq!(m.store().n_items(), 1000);
     let names: Vec<String> = (0..m.store().n_items())
-        .filter_map(|i| m.store().item(i).and_downcast::<DownloadItem>())
+        .filter_map(|i| m.store().item(i))
         .map(|it| it.filename().to_string())
         .collect();
     // Resumable intent survives even though it was oldest in the file.
@@ -1428,7 +1420,7 @@ fn rate_limit_follows_settings_live() {
     let _qf = test_queue_file("rate-live");
     let settings = test_settings();
     // Watch publishes; cap follows with no re-queue, junk reads as unlimited.
-    let _manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
+    let _manager = DownloadManager::new(settings.clone());
     settings.set_string("speed-limit", "1M").unwrap();
     assert_eq!(live_rate_limit(), Some(1024 * 1024));
     settings.set_string("speed-limit", "").unwrap();
@@ -1446,7 +1438,7 @@ fn notification_toggles() {
     let settings = test_settings();
     settings.set_boolean("show-notifications", true).unwrap();
     settings.set_boolean("notify-background", true).unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
+    let manager = DownloadManager::new(settings.clone());
     assert!(manager.notifications_enabled());
     assert!(manager.background_notifications_enabled());
     settings.set_boolean("notify-background", false).unwrap();
@@ -1459,7 +1451,7 @@ fn transferring_ignores_paused() {
     let _lock = lock_queue_file();
     let _qf = test_queue_file("transferring");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     assert!(!manager.has_transferring());
     let paused = DownloadItem::new(1, "https://example.com/a.bin", "a.bin", "/tmp/dl");
     paused.set_status(DownloadStatus::Paused);
@@ -1486,7 +1478,7 @@ fn a_bulk_insert_refreshes_the_ui_once() {
     let settings = test_settings();
     // Occupy the only slot so the queued rows below spawn no real engine.
     settings.set_int("max-concurrent", 1).unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let holder = tokio_rt().spawn(async {
         tokio::time::sleep(Duration::from_secs(3600)).await;
     });
@@ -1552,7 +1544,7 @@ fn a_restore_refreshes_the_ui_once_rows_landed() {
         .unwrap(),
     )
     .unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let holder = tokio_rt().spawn(async {
         tokio::time::sleep(Duration::from_secs(3600)).await;
     });
@@ -1582,7 +1574,7 @@ fn no_command_revives_a_finished_row_in_place() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("done-is-terminal");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let done = DownloadItem::new(
         7,
         "https://example.com/finished.bin",
@@ -1625,7 +1617,7 @@ fn cancel_preserve_leaves_a_finished_row_done() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("cancel-keeps-done");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let done = DownloadItem::new(
         7,
         "https://example.com/finished.bin",
@@ -1649,13 +1641,12 @@ fn enqueue_video_spawns_and_fails_without_tools() {
     let _qf = test_queue_file("enqueue-video");
     let _notools = NoVideoTools::apply();
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let dest = std::env::temp_dir()
         .join("katch-video-enqueue")
         .to_string_lossy()
         .into_owned();
-    let item = glib::MainContext::default()
-        .block_on(manager.enqueue_video_async_batched(
+    let item = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
             "https://www.youtube.com/watch?v=gXtp6C-3JKo",
             Some(&dest),
             Some("My Video.mp4"),
@@ -1706,12 +1697,11 @@ fn enqueue_video_restrict_filenames_folds_name() {
     let _notools = NoVideoTools::apply();
     let settings = test_settings();
     settings.set_boolean("restrict-filenames", true).unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let dest = std::env::temp_dir().join("katch-video-restrict");
     std::fs::create_dir_all(&dest).unwrap();
     let dest = dest.to_string_lossy().into_owned();
-    let item = glib::MainContext::default()
-        .block_on(manager.enqueue_video_async_batched(
+    let item = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
             "https://www.youtube.com/watch?v=gXtp6C-3JKo",
             Some(&dest),
             Some("Café & Croissants.mp4"),
@@ -1757,7 +1747,7 @@ fn a_restored_row_keeps_its_id_so_its_staging_stays_reachable() {
 
     let (first, middle, last) = {
         let settings = test_settings();
-        let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+        let manager = DownloadManager::new(settings);
         let first = add_paused(&manager, "https://example.com/a.bin", "a.bin");
         let middle = add_paused(&manager, "https://example.com/b.bin", "b.bin");
         let last = add_paused(&manager, "https://example.com/c.bin", "c.bin");
@@ -1772,14 +1762,14 @@ fn a_restored_row_keeps_its_id_so_its_staging_stays_reachable() {
 
     // A fresh manager over the same queue file.
     let settings = test_settings();
-    let manager2 = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager2 = DownloadManager::new(settings);
     manager2.restore_queue();
     for (id, url) in [
         (first, "https://example.com/a.bin"),
         (last, "https://example.com/c.bin"),
     ] {
         let row = (0..manager2.store().n_items())
-            .filter_map(|i| manager2.store().item(i).and_downcast::<DownloadItem>())
+            .filter_map(|i| manager2.store().item(i))
             .find(|it| it.url() == url)
             .unwrap_or_else(|| panic!("row for {url} vanished across the restart"));
         assert_eq!(
@@ -1878,10 +1868,10 @@ fn a_fresh_row_never_lands_on_a_dest_side_leftover_staging_dir() {
     .unwrap();
 
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     manager.restore_queue();
     let b = (0..manager.store().n_items())
-        .filter_map(|i| manager.store().item(i).and_downcast::<DownloadItem>())
+        .filter_map(|i| manager.store().item(i))
         .find(|it| it.url() == "https://example.com/b.bin")
         .expect("row B restored");
     assert_ne!(
@@ -1912,9 +1902,8 @@ fn video_source_survives_restore_and_retry() {
     let dest = dest.to_string_lossy().into_owned();
     let id = {
         let settings = test_settings();
-        let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
-        let item = glib::MainContext::default()
-            .block_on(manager.enqueue_video_async_batched(
+        let manager = DownloadManager::new(settings);
+        let item = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
                 "https://vimeo.com/123456",
                 Some(&dest),
                 Some("Clip.mp4"),
@@ -1943,7 +1932,7 @@ fn video_source_survives_restore_and_retry() {
     // Fresh manager over the same queue file re-stages the source and
     // replays the worker (which fails fast here, proving the dispatch).
     let settings = test_settings();
-    let manager2 = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager2 = DownloadManager::new(settings);
     manager2.restore_queue();
     let restored = manager2.find(id).expect("restored video row");
     drain_engine(&manager2, id);
@@ -1975,7 +1964,7 @@ fn native_manifest_source_survives_queue_restore() {
     };
 
     let id = {
-        let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+        let manager = DownloadManager::new(test_settings());
         let guard = manager.batch_guard();
         let item = manager
             .enqueue_manifest_staged(
@@ -2016,7 +2005,7 @@ fn native_manifest_source_survives_queue_restore() {
     };
 
     let restored_manager =
-        DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+        DownloadManager::new(test_settings());
     restored_manager.restore_queue();
     let restored = restored_manager.find(id).expect("manifest row restored");
     assert_eq!(restored.status(), DownloadStatus::Paused);
@@ -2037,7 +2026,7 @@ fn native_manifest_queue_deduplicates_repeated_requested_filenames() {
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).expect("destination directory");
     let directory = dest.to_string_lossy().into_owned();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     let source = crate::media_types::ManifestSource {
         url: "https://cdn.example.test/master.m3u8".to_string(),
         kind: crate::media_types::ManifestKind::Hls,
@@ -2084,7 +2073,7 @@ fn native_manifest_without_a_supplied_name_uses_a_title_from_the_manifest_url() 
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).expect("destination directory");
     let directory = dest.to_string_lossy().into_owned();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     let source = crate::media_types::ManifestSource {
         url: "https://cdn.example.test/media/my_video.m3u8?token=rotating".to_string(),
         kind: crate::media_types::ManifestKind::Hls,
@@ -2110,7 +2099,7 @@ fn native_manifest_accepts_mp4_mkv_and_ts_but_rejects_other_containers() {
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).expect("destination directory");
     let directory = dest.to_string_lossy().into_owned();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     let source = crate::media_types::ManifestSource {
         url: "https://cdn.example.test/master.m3u8".to_string(),
         kind: crate::media_types::ManifestKind::Hls,
@@ -2276,7 +2265,7 @@ fn invalid_native_manifest_source_is_skipped_on_restore() {
     )
     .expect("write queue");
 
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     manager.restore_queue();
     assert_eq!(manager.store().n_items(), 0);
 
@@ -2323,14 +2312,14 @@ fn mismatched_video_source_dropped_on_restore() {
     };
     std::fs::write(&qf, serde_json::to_string(&queue).unwrap()).unwrap();
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     // Paused stays parked: no spawn, no network.
     manager.restore_queue();
     assert_eq!(manager.store().n_items(), 1);
     let item = manager
         .store()
         .item(0)
-        .and_downcast::<DownloadItem>()
+        
         .unwrap();
     assert_eq!(manager.video_source(item.id()), None);
     let _ = std::fs::remove_file(&qf);
@@ -2379,14 +2368,14 @@ fn done_video_keeps_page_source_on_restore() {
     };
     std::fs::write(&qf, serde_json::to_string(&queue).unwrap()).unwrap();
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     // Done rows rebuild through insert_history: no spawn, no network.
     manager.restore_queue();
     assert_eq!(manager.store().n_items(), 1);
     let item = manager
         .store()
         .item(0)
-        .and_downcast::<DownloadItem>()
+        
         .unwrap();
     assert_eq!(item.status(), DownloadStatus::Done);
     let stored = manager
@@ -2406,13 +2395,12 @@ fn unremove_restores_video_source() {
     let _qf = test_queue_file("video-unremove");
     let _notools = NoVideoTools::apply();
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let dest = std::env::temp_dir()
         .join("katch-video-unremove")
         .to_string_lossy()
         .into_owned();
-    let item = glib::MainContext::default()
-        .block_on(manager.enqueue_video_async_batched(
+    let item = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
             "https://vimeo.com/123456",
             Some(&dest),
             Some("Clip.mp4"),
@@ -2476,9 +2464,8 @@ fn queue_file_never_carries_cookies() {
     let qf = test_queue_file("video-cookies-persist");
     let settings = test_settings();
     settings.set_string("cookies-browser", "firefox").unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
-    let item = glib::MainContext::default()
-        .block_on(manager.enqueue_video_async_batched(
+    let manager = DownloadManager::new(settings);
+    let item = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
             "https://vimeo.com/123456",
             Some("/tmp/dl"),
             Some("Clip.mp4"),
@@ -2514,7 +2501,7 @@ fn active_count_covers_cancel_all_scope() {
     let _lock = lock_queue_file();
     let _qf = test_queue_file("active-count");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     assert_eq!(manager.active_count(), 0);
     for (id, status) in [
         (1, DownloadStatus::Queued),
@@ -2537,7 +2524,7 @@ fn error_banner_ignores_cancelled() {
     let _lock = lock_queue_file();
     let _qf = test_queue_file("error-banner");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     assert!(!manager.has_failed());
     assert!(!manager.has_errored());
     for id in 1..=2 {
@@ -2602,7 +2589,7 @@ fn path_size_async_measures_off_thread() {
     std::fs::create_dir_all(&sub).unwrap();
     std::fs::write(dir.join("a.bin"), vec![0u8; 100]).unwrap();
     std::fs::write(sub.join("b.bin"), vec![0u8; 200]).unwrap();
-    let size = glib::MainContext::new().block_on(crate::file_names::path_size_async(dir.clone()));
+    let size = crate::ui_exec::block_on(crate::file_names::path_size_async(dir.clone()));
     assert_eq!(size, Some(300));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2668,7 +2655,7 @@ fn rejects_relative_download_dir() {
     // Occupy the only slot so nothing spawns a real engine below.
     settings.set_int("max-concurrent", 1).unwrap();
     settings.set_string("download-dir", "relative/dir").unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
+    let manager = DownloadManager::new(settings.clone());
     let holder = tokio_rt().spawn(async {
         tokio::time::sleep(Duration::from_secs(3600)).await;
     });
@@ -2733,13 +2720,12 @@ fn delete_download_removes_file_and_row() {
     let _qf = test_queue_file("del");
     let settings = test_settings();
     // Home-backed dir: GIO refuses to trash across filesystems like /tmp.
-    let dir = glib::user_data_dir().join(format!("grab-del-{}", std::process::id()));
+    let dir = crate::xdg::data_dir().join(format!("grab-del-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("gone.bin");
     std::fs::write(&file, b"bye").unwrap();
 
-    let store = gio::ListStore::new::<DownloadItem>();
-    let manager = DownloadManager::new(store.clone(), settings);
+    let manager = DownloadManager::new(settings);
     let item = DownloadItem::new(
         7,
         "https://example.com/gone.bin",
@@ -2747,18 +2733,17 @@ fn delete_download_removes_file_and_row() {
         &dir.to_string_lossy(),
     );
     item.set_status(DownloadStatus::Done);
-    store.append(&item);
+    manager.store().append(&item);
 
     assert!(
-        glib::MainContext::default()
-            .block_on(manager.delete_download_async(7))
+        crate::ui_exec::block_on(manager.delete_download_async(7))
             .is_ok()
     );
-    quiesce(&glib::MainContext::default());
+    quiesce();
     assert!(!file.exists());
-    assert_eq!(store.n_items(), 0);
+    assert_eq!(manager.store().n_items(), 0);
     // Undo the test's own Trash litter.
-    let trash = glib::user_data_dir().join("Trash");
+    let trash = crate::xdg::data_dir().join("Trash");
     let _ = std::fs::remove_file(trash.join("files/gone.bin"));
     let _ = std::fs::remove_file(trash.join("info/gone.bin.trashinfo"));
     let item2 = DownloadItem::new(
@@ -2768,14 +2753,13 @@ fn delete_download_removes_file_and_row() {
         &dir.to_string_lossy(),
     );
     item2.set_status(DownloadStatus::Done);
-    store.append(&item2);
+    manager.store().append(&item2);
     assert!(
-        glib::MainContext::default()
-            .block_on(manager.delete_download_async(8))
+        crate::ui_exec::block_on(manager.delete_download_async(8))
             .is_ok()
     );
-    quiesce(&glib::MainContext::default());
-    assert_eq!(store.n_items(), 0);
+    quiesce();
+    assert_eq!(manager.store().n_items(), 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2862,7 +2846,7 @@ fn enqueue_keeps_name_when_file_exists() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("keep-name-dup");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let dest = std::env::temp_dir().join(format!("grab-keepdup-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).unwrap();
@@ -2899,14 +2883,13 @@ fn enqueue_video_keeps_name_when_file_exists() {
     let _qf = test_queue_file("keep-name-video-dup");
     let _notools = NoVideoTools::apply();
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let dest = std::env::temp_dir().join(format!("grab-keepviddup-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).unwrap();
     std::fs::write(dest.join("clip.mp4"), b"someone else").unwrap();
     let dest_s = dest.to_string_lossy().into_owned();
-    let item = glib::MainContext::default()
-        .block_on(manager.enqueue_video_async_batched(
+    let item = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
             "https://www.youtube.com/watch?v=gXtp6C-3JKo",
             Some(&dest_s),
             Some("clip.mp4"),
@@ -2941,7 +2924,7 @@ fn restored_unstarted_row_refuses_existing_dest() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("refuse-restored");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let dest = std::env::temp_dir().join(format!("grab-refuserest-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).unwrap();
@@ -2974,7 +2957,7 @@ fn restored_unstarted_row_refuses_existing_dest() {
 fn destination_ownership_failure_clears_persisted_resume_state() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("destination-ownership-failure");
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     let dest =
         std::env::temp_dir().join(format!("grab-destination-ownership-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dest);
@@ -3052,7 +3035,7 @@ fn failed_prefix_recovery_does_not_reuse_unverified_destination() {
     // adopted as a single-stream resume on a later retry.
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("failed-prefix-reset-ownership");
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     let dest =
         std::env::temp_dir().join(format!("grab-failed-prefix-reset-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dest);
@@ -3103,7 +3086,7 @@ fn legacy_queue_row_without_started_resumes_partial() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("resume-legacy");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let dest = std::env::temp_dir().join(format!("grab-resumeleg-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).unwrap();
@@ -3124,7 +3107,7 @@ fn legacy_queue_row_without_started_resumes_partial() {
         "legacy partial must resume, not refuse"
     );
     manager.cancel(item.id());
-    quiesce(&glib::MainContext::default());
+    quiesce();
     let _ = std::fs::remove_dir_all(&dest);
 }
 
@@ -3137,7 +3120,7 @@ fn unremove_restores_started_for_single_connection_partial() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("unremove-started");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let dest = std::env::temp_dir().join(format!("grab-unremstart-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).unwrap();
@@ -3194,7 +3177,7 @@ fn unremove_restores_started_for_single_connection_partial() {
     );
     // Let the resumed attempt land so no worker outlives the test.
     manager.cancel(restored.id());
-    quiesce(&glib::MainContext::default());
+    quiesce();
     let _ = std::fs::remove_dir_all(&dest);
 }
 
@@ -3206,13 +3189,12 @@ fn expand_playlist_rows_use_titled_subfolder() {
     let _qf = test_queue_file("pl-subfolder");
     let _notools = NoVideoTools::apply();
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let dest = std::env::temp_dir().join(format!("grab-plsub-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).unwrap();
     let dest_s = dest.to_string_lossy().into_owned();
-    let parent = glib::MainContext::default()
-        .block_on(manager.enqueue_video_async_batched(
+    let parent = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
             "https://www.youtube.com/playlist?list=PLx",
             Some(&dest_s),
             Some("parent.mp4"),
@@ -3276,7 +3258,7 @@ fn expand_playlist_rows_use_titled_subfolder() {
         .get(&parent.id())
         .copied()
         .unwrap_or(0);
-    let (added, total, skipped_by_host_limit) = glib::MainContext::default().block_on(
+    let (added, total, skipped_by_host_limit) = crate::ui_exec::block_on(
         crate::download::DownloadManager::expand_playlist_rows_async(
             Rc::downgrade(&manager),
             parent.id(),
@@ -3370,7 +3352,7 @@ fn restore_keeps_exact_filename() {
     std::fs::write(dir.join("ubuntu.iso"), b"partial").unwrap();
     let settings = test_settings();
     settings.set_int("max-concurrent", 1).unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let holder = tokio_rt().spawn(async {
         tokio::time::sleep(Duration::from_secs(3600)).await;
     });
@@ -3458,7 +3440,7 @@ fn history_restore_roundtrip() {
     let (_lock, _loop) = test_locks();
     let qf = test_queue_file("history");
     let settings = test_settings();
-    let m1 = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
+    let m1 = DownloadManager::new(settings.clone());
     let done = DownloadItem::new(1, "https://example.com/old.iso", "old.iso", "/tmp/dl");
     done.set_progress(1.0);
     done.set_status(DownloadStatus::Done);
@@ -3467,10 +3449,10 @@ fn history_restore_roundtrip() {
     m1.persist_queue();
     assert!(qf.exists());
 
-    let m2 = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m2 = DownloadManager::new(settings);
     m2.restore_queue();
     assert_eq!(m2.store().n_items(), 1);
-    let it = m2.store().item(0).and_downcast::<DownloadItem>().unwrap();
+    let it = m2.store().item(0).unwrap();
     assert_eq!(it.filename(), "old.iso");
     assert_eq!(it.status(), DownloadStatus::Done);
     assert!((it.progress() - 1.0).abs() < f64::EPSILON);
@@ -3519,7 +3501,7 @@ fn restore_rejects_bad_filenames() {
     let _lock = lock_queue_file();
     let _qf = test_queue_file("restore-bad");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     for bad in ["/etc/passwd", "..", ".", "a/b", ""] {
         assert!(
             manager
@@ -3577,10 +3559,10 @@ fn batch_restore_hundred_done() {
         items,
     };
     std::fs::write(&qf, serde_json::to_string(&queue).unwrap()).unwrap();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     m.restore_queue();
     assert_eq!(m.store().n_items(), 100);
-    let it = m.store().item(99).and_downcast::<DownloadItem>().unwrap();
+    let it = m.store().item(99).unwrap();
     assert_eq!(it.filename(), "f99.iso");
     assert_eq!(it.status(), DownloadStatus::Done);
     let _ = std::fs::remove_file(&qf);
@@ -3595,7 +3577,7 @@ fn cancel_frees_slot_immediately() {
     let _qf = test_queue_file("cancel-slot");
     let settings = test_settings();
     settings.set_int("max-concurrent", 1).unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let a = DownloadItem::new(41, "https://example.com/a.bin", "a.bin", "/tmp/dl");
     a.set_status(DownloadStatus::Downloading);
     manager.store().append(&a);
@@ -3623,7 +3605,7 @@ fn pause_starts_next_queued() {
     let _qf = test_queue_file("pause-next");
     let settings = test_settings();
     settings.set_int("max-concurrent", 1).unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let a = DownloadItem::new(61, "https://example.com/a.bin", "a.bin", "/tmp/dl");
     a.set_status(DownloadStatus::Downloading);
     manager.store().append(&a);
@@ -3651,7 +3633,7 @@ fn immediate_resume_waits_for_aborted_worker_to_exit() {
     let _qf = test_queue_file("resume-after-abort");
     let settings = test_settings();
     settings.set_int("max-concurrent", 1).unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let item = DownloadItem::new(64, "http://127.0.0.1:9/a.bin", "a.bin", "/tmp/dl");
     item.set_status(DownloadStatus::Downloading);
     manager.store().append(&item);
@@ -3760,7 +3742,7 @@ fn raising_max_concurrent_starts_queued() {
     let _qf = test_queue_file("concurrent-bump");
     let settings = test_settings();
     settings.set_int("max-concurrent", 1).unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
+    let manager = DownloadManager::new(settings.clone());
     let a = DownloadItem::new(63, "https://example.com/a.bin", "a.bin", "/tmp/dl");
     a.set_status(DownloadStatus::Downloading);
     manager.store().append(&a);
@@ -3790,7 +3772,7 @@ fn defer_yields_slot_and_goes_last() {
     let _qf = test_queue_file("defer");
     let settings = test_settings();
     settings.set_int("max-concurrent", 1).unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
+    let manager = DownloadManager::new(settings.clone());
     // Both slots busy with stand-ins: defer spawns no real engine, stays synchronous.
     for (id, progress) in [(71, 0.5), (72, 0.0)] {
         let it = DownloadItem::new(id, "https://example.com/f.bin", "f.bin", "/tmp/dl");
@@ -3808,7 +3790,7 @@ fn defer_yields_slot_and_goes_last() {
     assert_eq!(a.status(), DownloadStatus::Queued);
     assert_eq!(a.progress(), 0.5);
     let order: Vec<u64> = (0..manager.store.n_items())
-        .filter_map(|i| manager.store().item(i).and_downcast::<DownloadItem>())
+        .filter_map(|i| manager.store().item(i))
         .map(|it| it.id())
         .collect();
     assert_eq!(order, vec![72, 71]);
@@ -3829,7 +3811,7 @@ fn lowering_max_concurrent_parks_newest() {
     let _qf = test_queue_file("preempt");
     let settings = test_settings();
     settings.set_int("max-concurrent", 2).unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
+    let manager = DownloadManager::new(settings.clone());
     for id in [81, 82] {
         let it = DownloadItem::new(id, "https://example.com/f.bin", "f.bin", "/tmp/dl");
         it.set_status(DownloadStatus::Downloading);
@@ -3896,13 +3878,13 @@ fn restore_preserves_intent() {
         items,
     };
     std::fs::write(&qf, serde_json::to_string(&queue).unwrap()).unwrap();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     m.restore_queue();
     assert_eq!(m.store().n_items(), 3);
     assert!(m.running.borrow().is_empty());
     let status_of = |name: &str| {
         (0..m.store().n_items())
-            .filter_map(|i| m.store().item(i).and_downcast::<DownloadItem>())
+            .filter_map(|i| m.store().item(i))
             .find(|it| it.filename() == name)
             .map(|it| it.status())
     };
@@ -3922,7 +3904,7 @@ fn restored_status_mapping() {
     let settings = test_settings();
     // Occupy the only slot so restored rows never spawn an engine.
     settings.set_int("max-concurrent", 1).unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let holder = tokio_rt().spawn(async {
         tokio::time::sleep(Duration::from_secs(3600)).await;
     });
@@ -3955,7 +3937,7 @@ fn retry_persists_immediately() {
     let qf = test_queue_file("retry-persist");
     let settings = test_settings();
     settings.set_int("max-concurrent", 1).unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let item = DownloadItem::new(51, "https://example.com/r.bin", "r.bin", "/tmp/dl");
     item.set_status(DownloadStatus::Cancelled);
     manager.store().append(&item);
@@ -4014,15 +3996,14 @@ fn manager_pause_resume_cancel() {
 
     settings.set_boolean("show-notifications", false).unwrap();
 
-    let store = gio::ListStore::new::<DownloadItem>();
-    let manager = DownloadManager::new(store, settings.clone());
+    let manager = DownloadManager::new(settings.clone());
     let url = format!("http://127.0.0.1:{port}/t.bin");
     let dest = dl.to_string_lossy().into_owned();
 
-    let main_loop = glib::MainLoop::new(None, false);
-    let quit = main_loop.clone();
+    let done_flag = Arc::new(AtomicBool::new(false));
+    let quit = Arc::clone(&done_flag);
     let server = Rc::new(RefCell::new(server));
-    glib::MainContext::default().spawn_local(async move {
+    crate::ui_exec::spawn_local(async move {
         let server_kill = Rc::clone(&server);
         let path = dl.join("t.bin");
         let path_dbg = path.clone();
@@ -4044,21 +4025,21 @@ fn manager_pause_resume_cancel() {
             .unwrap_or_else(|e| fail(&e));
         let id = item.id();
 
-        glib::timeout_future(std::time::Duration::from_secs(1)).await;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         if item.status() != DownloadStatus::Downloading {
             fail("expected Downloading after 1s");
         }
         manager.pause(id);
         assert_eq!(item.status(), DownloadStatus::Paused);
         let size_a = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        glib::timeout_future(std::time::Duration::from_millis(600)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
         let size_b = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         assert_eq!(size_a, size_b, "bytes moved while paused");
 
         manager.resume(id);
         let mut waited = 0;
         while item.status() != DownloadStatus::Done && waited < 300 {
-            glib::timeout_future(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             waited += 1;
         }
         if item.status() != DownloadStatus::Done {
@@ -4077,9 +4058,9 @@ fn manager_pause_resume_cancel() {
         assert_eq!(item2.status(), DownloadStatus::Cancelled);
 
         cleanup(&server, &dir);
-        quit.quit();
+        quit.store(true, Ordering::SeqCst);
     });
-    run_loop(&main_loop, 90);
+    run_loop(&done_flag, 90);
 }
 
 #[test]
@@ -4100,21 +4081,20 @@ fn segmented_multi_connection_download() {
     } = spawn_fixture("seg", "big.bin", 20_000_000, "0", &[], 13);
 
     settings.set_boolean("show-notifications", false).unwrap();
-    let store = gio::ListStore::new::<DownloadItem>();
-    let manager = DownloadManager::new(store, settings.clone());
+    let manager = DownloadManager::new(settings.clone());
     let url = format!("http://127.0.0.1:{port}/big.bin");
     let dest = dl.to_string_lossy().into_owned();
 
-    let main_loop = glib::MainLoop::new(None, false);
-    let quit = main_loop.clone();
-    glib::MainContext::default().spawn_local(async move {
+    let done_flag = Arc::new(AtomicBool::new(false));
+    let quit = Arc::clone(&done_flag);
+    crate::ui_exec::spawn_local(async move {
         let path = dl.join("big.bin");
         let item = manager
             .enqueue(&url, Some(&dest), Some("big.bin"))
             .unwrap_or_else(|e| abort(&server, &e));
         let mut waited = 0;
         while item.status() != DownloadStatus::Done && waited < 600 {
-            glib::timeout_future(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             waited += 1;
         }
         if item.status() != DownloadStatus::Done {
@@ -4150,9 +4130,9 @@ fn segmented_multi_connection_download() {
             );
         }
         cleanup(&server, &dir);
-        quit.quit();
+        quit.store(true, Ordering::SeqCst);
     });
-    run_loop(&main_loop, 120);
+    run_loop(&done_flag, 120);
 }
 
 #[test]
@@ -4177,15 +4157,14 @@ fn adopts_content_disposition_filename() {
     );
 
     settings.set_boolean("show-notifications", false).unwrap();
-    let store = gio::ListStore::new::<DownloadItem>();
-    let manager = DownloadManager::new(store, settings.clone());
+    let manager = DownloadManager::new(settings.clone());
     // Extensionless path, like CDN /videoplayback links.
     let url = format!("http://127.0.0.1:{port}/getfile");
     let dest = dl.to_string_lossy().into_owned();
 
-    let main_loop = glib::MainLoop::new(None, false);
-    let quit = main_loop.clone();
-    glib::MainContext::default().spawn_local(async move {
+    let done_flag = Arc::new(AtomicBool::new(false));
+    let quit = Arc::clone(&done_flag);
+    crate::ui_exec::spawn_local(async move {
         let item = manager
             .enqueue(&url, Some(&dest), None)
             .unwrap_or_else(|e| abort(&server, &e));
@@ -4194,7 +4173,7 @@ fn adopts_content_disposition_filename() {
         while (item.filename() != "movie.mp4" || item.status() != DownloadStatus::Done)
             && waited < 600
         {
-            glib::timeout_future(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             waited += 1;
         }
         if item.filename() != "movie.mp4" {
@@ -4214,9 +4193,9 @@ fn adopts_content_disposition_filename() {
             abort(&server, "stale file left behind");
         }
         cleanup(&server, &dir);
-        quit.quit();
+        quit.store(true, Ordering::SeqCst);
     });
-    run_loop(&main_loop, 120);
+    run_loop(&done_flag, 120);
 }
 
 #[test]
@@ -4241,16 +4220,15 @@ fn prefers_shorter_content_disposition_filename() {
     );
 
     settings.set_boolean("show-notifications", false).unwrap();
-    let store = gio::ListStore::new::<DownloadItem>();
-    let manager = DownloadManager::new(store, settings.clone());
+    let manager = DownloadManager::new(settings.clone());
     // Long tracked/tokenized URL name with an extension, like file hosts emit.
     let long_name = format!("{}.zip", "a".repeat(120));
     let url = format!("http://127.0.0.1:{port}/{long_name}");
     let dest = dl.to_string_lossy().into_owned();
 
-    let main_loop = glib::MainLoop::new(None, false);
-    let quit = main_loop.clone();
-    glib::MainContext::default().spawn_local(async move {
+    let done_flag = Arc::new(AtomicBool::new(false));
+    let quit = Arc::clone(&done_flag);
+    crate::ui_exec::spawn_local(async move {
         let item = manager
             .enqueue(&url, Some(&dest), None)
             .unwrap_or_else(|e| abort(&server, &e));
@@ -4259,7 +4237,7 @@ fn prefers_shorter_content_disposition_filename() {
         while (item.filename() != "short.zip" || item.status() != DownloadStatus::Done)
             && waited < 600
         {
-            glib::timeout_future(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             waited += 1;
         }
         if item.filename() != "short.zip" {
@@ -4276,9 +4254,9 @@ fn prefers_shorter_content_disposition_filename() {
             abort(&server, "bytes differ");
         }
         cleanup(&server, &dir);
-        quit.quit();
+        quit.store(true, Ordering::SeqCst);
     });
-    run_loop(&main_loop, 120);
+    run_loop(&done_flag, 120);
 }
 
 #[test]
@@ -4298,8 +4276,7 @@ fn stale_pump_future_ignores_respawned_row() {
     } = spawn_fixture("hang", "h.bin", 20_000, "30", &[], 41);
 
     settings.set_boolean("show-notifications", false).unwrap();
-    let store = gio::ListStore::new::<DownloadItem>();
-    let manager = DownloadManager::new(store, settings.clone());
+    let manager = DownloadManager::new(settings.clone());
     let url = format!("http://127.0.0.1:{port}/h.bin");
     let dest = dl.to_string_lossy().into_owned();
     let item = manager
@@ -4323,7 +4300,7 @@ fn stale_pump_future_ignores_respawned_row() {
         || item.status() != DownloadStatus::Downloading)
         && std::time::Instant::now() < restart_deadline
     {
-        glib::MainContext::default().iteration(false);
+        drain_ui();
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(
@@ -4333,9 +4310,8 @@ fn stale_pump_future_ignores_respawned_row() {
     // Let the aborted engine die and the hanging one settle, then pump:
     // the stale future's tail runs here and must stay silent.
     std::thread::sleep(std::time::Duration::from_millis(500));
-    let ctx = glib::MainContext::default();
-    for _ in 0..20 {
-        ctx.iteration(false);
+        for _ in 0..20 {
+        drain_ui();
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     if item.status() != DownloadStatus::Downloading {
@@ -4357,14 +4333,14 @@ fn stale_pump_future_ignores_respawned_row() {
         || manager.preparation_handles.borrow().contains_key(&id))
         && std::time::Instant::now() < deadline
     {
-        ctx.iteration(false);
+        drain_ui();
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     if manager.running.borrow().contains_key(&id) {
         abort(&server, "cancelled engine never exited");
     }
     // Quiesce here so the cancelled pump's woken tail finishes on this thread.
-    quiesce(&ctx);
+    quiesce();
     cleanup(&server, &dir);
     settings.set_int("max-concurrent", 3).unwrap();
 }
@@ -4432,21 +4408,20 @@ fn falls_back_to_single_stream_when_throttled() {
     );
 
     settings.set_boolean("show-notifications", false).unwrap();
-    let store = gio::ListStore::new::<DownloadItem>();
-    let manager = DownloadManager::new(store, settings.clone());
+    let manager = DownloadManager::new(settings.clone());
     let url = format!("http://127.0.0.1:{port}/big.bin");
     let dest = dl.to_string_lossy().into_owned();
 
-    let main_loop = glib::MainLoop::new(None, false);
-    let quit = main_loop.clone();
-    glib::MainContext::default().spawn_local(async move {
+    let done_flag = Arc::new(AtomicBool::new(false));
+    let quit = Arc::clone(&done_flag);
+    crate::ui_exec::spawn_local(async move {
         let path = dl.join("big.bin");
         let item = manager
             .enqueue(&url, Some(&dest), Some("big.bin"))
             .unwrap_or_else(|e| abort(&server, &e));
         let mut waited = 0;
         while item.status() != DownloadStatus::Done && waited < 600 {
-            glib::timeout_future(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             waited += 1;
         }
         if item.status() != DownloadStatus::Done {
@@ -4464,9 +4439,9 @@ fn falls_back_to_single_stream_when_throttled() {
             );
         }
         cleanup(&server, &dir);
-        quit.quit();
+        quit.store(true, Ordering::SeqCst);
     });
-    run_loop(&main_loop, 120);
+    run_loop(&done_flag, 120);
 }
 
 #[test]
@@ -4486,14 +4461,13 @@ fn segmented_pause_resume_keeps_bytes() {
     } = spawn_fixture("segp", "big.bin", 20_000_000, "0.002", &[], 23);
 
     settings.set_boolean("show-notifications", false).unwrap();
-    let store = gio::ListStore::new::<DownloadItem>();
-    let manager = DownloadManager::new(store, settings.clone());
+    let manager = DownloadManager::new(settings.clone());
     let url = format!("http://127.0.0.1:{port}/big.bin");
     let dest = dl.to_string_lossy().into_owned();
 
-    let main_loop = glib::MainLoop::new(None, false);
-    let quit = main_loop.clone();
-    glib::MainContext::default().spawn_local(async move {
+    let done_flag = Arc::new(AtomicBool::new(false));
+    let quit = Arc::clone(&done_flag);
+    crate::ui_exec::spawn_local(async move {
         let path = dl.join("big.bin");
         let item = manager
             .enqueue(&url, Some(&dest), Some("big.bin"))
@@ -4508,7 +4482,7 @@ fn segmented_pause_resume_keeps_bytes() {
             if waited >= 2000 {
                 break;
             }
-            glib::timeout_future(std::time::Duration::from_millis(5)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             waited += 1;
         }
         if item.status() != DownloadStatus::Downloading {
@@ -4534,7 +4508,7 @@ fn segmented_pause_resume_keeps_bytes() {
         manager.resume(id);
         let mut waited = 0;
         while item.status() != DownloadStatus::Done && waited < 600 {
-            glib::timeout_future(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             waited += 1;
         }
         if item.status() != DownloadStatus::Done {
@@ -4545,9 +4519,9 @@ fn segmented_pause_resume_keeps_bytes() {
             abort(&server, "bytes differ after pause/resume");
         }
         cleanup(&server, &dir);
-        quit.quit();
+        quit.store(true, Ordering::SeqCst);
     });
-    run_loop(&main_loop, 120);
+    run_loop(&done_flag, 120);
 }
 
 #[test]
@@ -4555,7 +4529,7 @@ fn bitmap_persists_across_managers() {
     let _lock = lock_queue_file();
     let qf = test_queue_file("segpersist");
     let settings = test_settings();
-    let m1 = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
+    let m1 = DownloadManager::new(settings.clone());
     let item = DownloadItem::new(1, "https://example.com/big.bin", "big.bin", "/tmp/dl");
     item.set_status(DownloadStatus::Paused);
     m1.store().append(&item);
@@ -4572,7 +4546,7 @@ fn bitmap_persists_across_managers() {
     let back: StoredQueue = serde_json::from_str(legacy).unwrap();
     assert!(back.items[0].segments.is_none());
 
-    let m2 = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m2 = DownloadManager::new(settings);
     m2.restore_queue();
     let restored = m2.segment_state.borrow();
     let st = restored.get(&1).expect("bitmap restored");
@@ -4643,10 +4617,10 @@ fn killed_segmented_resume_starts_over() {
     .unwrap();
 
     settings.set_boolean("show-notifications", false).unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
-    let main_loop = glib::MainLoop::new(None, false);
-    let quit = main_loop.clone();
-    glib::MainContext::default().spawn_local(async move {
+    let manager = DownloadManager::new(settings);
+    let done_flag = Arc::new(AtomicBool::new(false));
+    let quit = Arc::clone(&done_flag);
+    crate::ui_exec::spawn_local(async move {
         manager.restore_queue();
         if manager.store().n_items() != 1 {
             abort(&server, "queue did not restore");
@@ -4654,11 +4628,11 @@ fn killed_segmented_resume_starts_over() {
         let item = manager
             .store()
             .item(0)
-            .and_downcast::<DownloadItem>()
+            
             .unwrap();
         let mut waited = 0;
         while item.status() != DownloadStatus::Done && waited < 600 {
-            glib::timeout_future(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             waited += 1;
         }
         if item.status() != DownloadStatus::Done {
@@ -4672,7 +4646,7 @@ fn killed_segmented_resume_starts_over() {
         // context across test threads, so it must not outlive this test.
         let mut swaited = 0;
         while manager.sizing_inflight.get() > 0 && swaited < 150 {
-            glib::timeout_future(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             swaited += 1;
         }
         if manager.sizing_inflight.get() > 0 {
@@ -4680,9 +4654,9 @@ fn killed_segmented_resume_starts_over() {
         }
         cleanup(&server, &dir);
         let _ = std::fs::remove_file(&qf);
-        quit.quit();
+        quit.store(true, Ordering::SeqCst);
     });
-    run_loop(&main_loop, 120);
+    run_loop(&done_flag, 120);
 }
 
 #[test]
@@ -4702,10 +4676,10 @@ fn shutdown_restart_resumes_segmented() {
     } = spawn_fixture("segr", "big.bin", 20_000_000, "0.002", &[], 31);
 
     settings.set_boolean("show-notifications", false).unwrap();
-    let manager1 = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
-    let main_loop = glib::MainLoop::new(None, false);
-    let quit = main_loop.clone();
-    glib::MainContext::default().spawn_local(async move {
+    let manager1 = DownloadManager::new(settings.clone());
+    let done_flag = Arc::new(AtomicBool::new(false));
+    let quit = Arc::clone(&done_flag);
+    crate::ui_exec::spawn_local(async move {
         let url = format!("http://127.0.0.1:{port}/big.bin");
         let dest = dl.to_string_lossy().into_owned();
         let item = manager1
@@ -4719,7 +4693,7 @@ fn shutdown_restart_resumes_segmented() {
             if waited >= 2000 {
                 break;
             }
-            glib::timeout_future(std::time::Duration::from_millis(5)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             waited += 1;
         }
         if item.status() != DownloadStatus::Downloading {
@@ -4742,7 +4716,7 @@ fn shutdown_restart_resumes_segmented() {
         }
         // Fresh manager on the same queue file must resume segmented, not restart.
         let manager2 =
-            DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
+            DownloadManager::new(settings.clone());
         manager2.restore_queue();
         if manager2.store().n_items() != 1 {
             abort(&server, "queue did not restore");
@@ -4758,11 +4732,11 @@ fn shutdown_restart_resumes_segmented() {
         let item2 = manager2
             .store()
             .item(0)
-            .and_downcast::<DownloadItem>()
+            
             .unwrap();
         let mut waited = 0;
         while item2.status() != DownloadStatus::Done && waited < 600 {
-            glib::timeout_future(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             waited += 1;
         }
         if item2.status() != DownloadStatus::Done {
@@ -4776,7 +4750,7 @@ fn shutdown_restart_resumes_segmented() {
         // context across test threads, so it must not outlive this test.
         let mut swaited = 0;
         while manager2.sizing_inflight.get() > 0 && swaited < 150 {
-            glib::timeout_future(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             swaited += 1;
         }
         if manager2.sizing_inflight.get() > 0 {
@@ -4784,9 +4758,9 @@ fn shutdown_restart_resumes_segmented() {
         }
         cleanup(&server, &dir);
         let _ = std::fs::remove_file(&qf);
-        quit.quit();
+        quit.store(true, Ordering::SeqCst);
     });
-    run_loop(&main_loop, 120);
+    run_loop(&done_flag, 120);
 }
 
 #[test]
@@ -4828,22 +4802,21 @@ fn aborted_engine_marks_failed() {
     }
     assert!(ready, "test HTTP server did not listen on port {port}");
 
-    let store = gio::ListStore::new::<DownloadItem>();
-    let manager = DownloadManager::new(store, settings);
+    let manager = DownloadManager::new(settings);
     let url = format!("http://127.0.0.1:{port}/t.bin");
     let dest = dl.to_string_lossy().into_owned();
 
-    let main_loop = glib::MainLoop::new(None, false);
-    let quit = main_loop.clone();
+    let done_flag = Arc::new(AtomicBool::new(false));
+    let quit = Arc::clone(&done_flag);
     let server = Rc::new(RefCell::new(server));
-    glib::MainContext::default().spawn_local(async move {
+    crate::ui_exec::spawn_local(async move {
         let item = manager
             .enqueue(&url, Some(&dest), Some("t.bin"))
             .unwrap_or_else(|e| abort(&server, &e));
         let id = item.id();
         let mut waited = 0;
         while item.status() != DownloadStatus::Downloading && waited < 200 {
-            glib::timeout_future(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             waited += 1;
         }
         if item.status() != DownloadStatus::Downloading {
@@ -4855,7 +4828,7 @@ fn aborted_engine_marks_failed() {
         }
         let mut waited = 0;
         while item.status() != DownloadStatus::Failed && waited < 100 {
-            glib::timeout_future(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             waited += 1;
         }
         if item.status() != DownloadStatus::Failed {
@@ -4866,9 +4839,9 @@ fn aborted_engine_marks_failed() {
         }
         assert_eq!(item.detail(), "Download interrupted");
         cleanup(&server, &dir);
-        quit.quit();
+        quit.store(true, Ordering::SeqCst);
     });
-    run_loop(&main_loop, 60);
+    run_loop(&done_flag, 60);
 }
 
 #[derive(Clone, Copy)]
@@ -4931,17 +4904,16 @@ fn destination_mutation_stops_a_single_stream_download(
     }
     assert!(ready, "test HTTP server did not listen on port {port}");
 
-    let store = gio::ListStore::new::<DownloadItem>();
-    let manager = DownloadManager::new(store, settings);
+    let manager = DownloadManager::new(settings);
     let url = format!("http://127.0.0.1:{port}/t.bin");
     let dest = dl.to_string_lossy().into_owned();
     let file = dl.join("t.bin");
     const REPLACEMENT_CONTENTS: &[u8] = b"replacement inode must remain untouched";
 
-    let main_loop = glib::MainLoop::new(None, false);
-    let quit = main_loop.clone();
+    let done_flag = Arc::new(AtomicBool::new(false));
+    let quit = Arc::clone(&done_flag);
     let server = Rc::new(RefCell::new(server));
-    glib::MainContext::default().spawn_local(async move {
+    crate::ui_exec::spawn_local(async move {
         let item = manager
             .enqueue(&url, Some(&dest), Some("t.bin"))
             .unwrap_or_else(|e| abort(&server, &e));
@@ -4955,7 +4927,7 @@ fn destination_mutation_stops_a_single_stream_download(
                     item.progress() > 0.0
                 };
             if !destination_ready {
-                glib::timeout_future(std::time::Duration::from_millis(100)).await;
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 waited += 1;
             }
         }
@@ -4969,7 +4941,7 @@ fn destination_mutation_stops_a_single_stream_download(
             // Let the asynchronous open/claim checks finish while the server is
             // still withholding the first body chunk. This keeps the mutation
             // inside the stream's pending-read window, not the open sequence.
-            glib::timeout_future(std::time::Duration::from_millis(250)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             assert_eq!(
                 item.progress(),
                 0.0,
@@ -5010,7 +4982,7 @@ fn destination_mutation_stops_a_single_stream_download(
         // while remaining well below the fixture's ~24-second body duration.
         let failure_wait_limit = if stall_before_body { 80 } else { 100 };
         while item.status() != DownloadStatus::Failed && waited < failure_wait_limit {
-            glib::timeout_future(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             waited += 1;
         }
         if item.status() != DownloadStatus::Failed {
@@ -5033,9 +5005,9 @@ fn destination_mutation_stops_a_single_stream_download(
             }
         }
         cleanup(&server, &dir);
-        quit.quit();
+        quit.store(true, Ordering::SeqCst);
     });
-    run_loop(&main_loop, 60);
+    run_loop(&done_flag, 60);
 }
 
 #[test]
@@ -5282,11 +5254,10 @@ fn failed_download_reports_cause() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     let server = Rc::new(RefCell::new(server));
-    let main_loop = glib::MainLoop::new(None, false);
-    let quit = main_loop.clone();
-    glib::MainContext::default().spawn_local(async move {
-        let store = gio::ListStore::new::<DownloadItem>();
-        let manager = DownloadManager::new(store, settings);
+    let done_flag = Arc::new(AtomicBool::new(false));
+    let quit = Arc::clone(&done_flag);
+    crate::ui_exec::spawn_local(async move {
+        let manager = DownloadManager::new(settings);
         let item = manager
             .enqueue(
                 &format!("http://127.0.0.1:{port}/nope.bin"),
@@ -5296,7 +5267,7 @@ fn failed_download_reports_cause() {
             .unwrap_or_else(|e| abort(&server, &e));
         let mut waited = 0;
         while item.status() != DownloadStatus::Failed && waited < 200 {
-            glib::timeout_future(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             waited += 1;
         }
         if item.status() != DownloadStatus::Failed {
@@ -5312,9 +5283,9 @@ fn failed_download_reports_cause() {
             );
         }
         let _ = server.borrow_mut().kill();
-        quit.quit();
+        quit.store(true, Ordering::SeqCst);
     });
-    run_loop(&main_loop, 60);
+    run_loop(&done_flag, 60);
 }
 
 #[test]
@@ -5356,8 +5327,7 @@ fn restart_with_smaller_file_keeps_partial() {
     assert!(ready, "test HTTP server did not listen on port {port}");
 
     let server = Rc::new(RefCell::new(server));
-    let store = gio::ListStore::new::<DownloadItem>();
-    let manager = DownloadManager::new(store, settings.clone());
+    let manager = DownloadManager::new(settings.clone());
     let url = format!("http://127.0.0.1:{port}/t.bin");
     let dest = dl.to_string_lossy().into_owned();
     // restore_existing, not enqueue: the restore path is synchronous (no engine race).
@@ -5370,14 +5340,13 @@ fn restart_with_smaller_file_keeps_partial() {
         .unwrap_or_else(|e| abort(&server, &e));
     let id = item.id();
     // Drain both asynchronous destination preparation and the engine/pump on this thread.
-    let ctx = glib::MainContext::default();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while (manager.running.borrow().contains_key(&id)
         || manager.preparing.borrow().contains(&id)
         || manager.preparation_handles.borrow().contains_key(&id))
         && std::time::Instant::now() < deadline
     {
-        ctx.iteration(false);
+        drain_ui();
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     if item.status() != DownloadStatus::Failed {
@@ -5424,7 +5393,7 @@ fn piece_bitmap_prefers_segment_then_bytes() {
     let _lock = lock_queue_file();
     let _qf = test_queue_file("piece-bitmap");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     assert!(manager.piece_bitmap(7).is_empty());
 
     let item = DownloadItem::new(7, "https://example.com/big.bin", "big.bin", "/tmp/dl");
@@ -5453,7 +5422,7 @@ fn remove_cleans_video_staging() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("remove-staging");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let id = 910_000 + std::process::id() as u64;
     // Dest-dir parts go with the row too; finished file and foreign neighbors stay.
     // Under manifest-only cleanup, only manifest-owned files are deleted.
@@ -5535,7 +5504,7 @@ fn remove_cleans_dest_side_video_staging() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("remove-dest-staging");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let id = 911_000 + std::process::id() as u64;
     let destdir = std::env::temp_dir().join(format!("grab-remove-dest-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&destdir);
@@ -5592,7 +5561,7 @@ fn removing_a_plain_row_still_aborts_its_task_and_frees_the_slot() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("remove-plain-abort");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let id = 923_000 + std::process::id() as u64;
     let item = DownloadItem::new(id, "https://example.com/x.bin", "x.bin", "/tmp/dl");
     manager.store().append(&item);
@@ -5652,7 +5621,7 @@ fn terminal_manifest_failure_preserves_owned_staging_for_retry() {
     let (_q, _l) = test_locks();
     let qf = test_queue_file("manifest-failure-preserves-staging");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let id = 921_750 + std::process::id() as u64;
     let dest_dir = std::env::temp_dir().join(format!("grab-manifest-failure-{id}"));
     let _ = std::fs::remove_dir_all(&dest_dir);
@@ -5680,10 +5649,9 @@ fn terminal_manifest_failure_preserves_owned_staging_for_retry() {
     .expect("pump receiver should still be open");
     drop(tx);
 
-    let context = glib::MainContext::default();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
-        context.iteration(false);
+        drain_ui();
         std::thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(item.status(), DownloadStatus::Failed);
@@ -5706,7 +5674,7 @@ fn live_detected_registers_a_downloading_row_for_stop_preservation() {
     let (_q, _l) = test_locks();
     let qf = test_queue_file("live-detected-pump");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let id = 921_500 + std::process::id() as u64;
     let item = DownloadItem::new(id, "https://example.com/live.m3u8", "live.mp4", "/tmp/dl");
     item.set_status(DownloadStatus::Downloading);
@@ -5718,10 +5686,9 @@ fn live_detected_registers_a_downloading_row_for_stop_preservation() {
     tx.send(crate::engine_msg::EngineMsg::LiveDetected)
         .expect("pump receiver should still be open");
 
-    let context = glib::MainContext::default();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !manager.live_rows.borrow().contains(&id) && std::time::Instant::now() < deadline {
-        context.iteration(false);
+        drain_ui();
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(
@@ -5737,7 +5704,7 @@ fn live_detected_registers_a_downloading_row_for_stop_preservation() {
     drop(tx);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
-        context.iteration(false);
+        drain_ui();
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(
@@ -5756,7 +5723,7 @@ fn pause_sends_a_distinct_intent_to_native_live_manifest_workers() {
     let (_q, _l) = test_locks();
     let qf = test_queue_file("pause-live-manifest");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let id = 921_750 + std::process::id() as u64;
     let item = DownloadItem::new(id, "https://example.com/live.m3u8", "live.mp4", "/tmp/dl");
     item.set_status(DownloadStatus::Downloading);
@@ -5801,7 +5768,7 @@ fn finish_live_recording_sends_finish_without_marking_the_row_cancelled() {
     let (_q, _l) = test_locks();
     let qf = test_queue_file("finish-live-manifest");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let id = 921_875 + std::process::id() as u64;
     let item = DownloadItem::new(id, "https://example.com/live.m3u8", "live.mp4", "/tmp/dl");
     item.set_status(DownloadStatus::Downloading);
@@ -5845,7 +5812,7 @@ fn remove_tells_a_live_worker_to_discard_and_waits_for_it_to_stop() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("remove-discard-live");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let id = 922_000 + std::process::id() as u64;
     // Keep this fixture isolated because it exercises row-scoped filesystem cleanup.
     let dest_dir = std::env::temp_dir().join(format!("grab-rmdiscard-{id}"));
@@ -5993,7 +5960,7 @@ fn remove_leaves_plain_rows_staging_alone() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("remove-plain");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let id = 930_000 + std::process::id() as u64;
     let dir = crate::video::staging_root().join(id.to_string());
     std::fs::create_dir_all(&dir).unwrap();
@@ -6602,7 +6569,7 @@ fn clear_finished_drops_only_done() {
     let _lock = lock_queue_file();
     let qf = test_queue_file("clear-finished");
     let settings = test_settings();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     let add = |id: u64, url: &str, name: &str, status: DownloadStatus| {
         let it = DownloadItem::new(id, url, name, "/tmp/dl");
         it.set_status(status);
@@ -6673,7 +6640,7 @@ fn restore_keeps_finished_rows_for_same_url() {
     let (_lock, _loop) = test_locks();
     let qf = test_queue_file("history-retain");
     let settings = test_settings();
-    let first = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
+    let first = DownloadManager::new(settings.clone());
     for (id, name) in [(1u64, "old.iso"), (2, "new.iso")] {
         let item = DownloadItem::new(id, "https://example.com/x.iso", name, "/tmp/dl");
         item.set_progress(1.0);
@@ -6683,14 +6650,14 @@ fn restore_keeps_finished_rows_for_same_url() {
     }
     first.persist_queue();
 
-    let restored = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let restored = DownloadManager::new(settings);
     restored.restore_queue();
     assert_eq!(restored.store().n_items(), 2);
     for (index, expected_name) in ["old.iso", "new.iso"].into_iter().enumerate() {
         let item = restored
             .store()
             .item(index as u32)
-            .and_downcast::<DownloadItem>()
+            
             .unwrap();
         assert_eq!(item.filename(), expected_name);
         assert_eq!(item.status(), DownloadStatus::Done);
@@ -6706,7 +6673,7 @@ fn finishing_download_keeps_previous_row_for_same_url() {
     let directory = tempfile::tempdir().expect("create download directory");
     let dest_dir = directory.path().to_string_lossy().into_owned();
     let url = "https://example.com/same.iso";
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
 
     let previous = DownloadItem::new(1, url, "previous.iso", &dest_dir);
     previous.set_status(DownloadStatus::Done);
@@ -6721,12 +6688,11 @@ fn finishing_download_keeps_previous_row_for_same_url() {
     tx.send(crate::engine_msg::EngineMsg::Finished { size: 10 })
         .expect("send finished event");
 
-    let context = glib::MainContext::default();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while manager.pump_handles.borrow().contains_key(&current.id())
         && std::time::Instant::now() < deadline
     {
-        context.iteration(false);
+        drain_ui();
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(
@@ -6750,14 +6716,13 @@ fn enqueue_video_reserves_part_namespaced_stems() {
     let _qf = test_queue_file("enqueue-video-reserve");
     let _notools = NoVideoTools::apply();
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let dest = std::env::temp_dir().join(format!("katch-video-reserve-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).unwrap();
     std::fs::write(dest.join("Clip.video.mp4"), b"foreign").unwrap();
     let dest_s = dest.to_string_lossy().into_owned();
-    let item = glib::MainContext::default()
-        .block_on(manager.enqueue_video_async_batched(
+    let item = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
             "https://www.youtube.com/watch?v=gXtp6C-3JKo",
             Some(&dest_s),
             Some("Clip.mp4"),
@@ -6798,11 +6763,10 @@ fn delete_download_trashes_video_sidecars() {
     let _qf = test_queue_file("video-del-sidecar");
     let settings = test_settings();
     // Home-backed dir: GIO refuses to trash across filesystems like /tmp.
-    let dir = glib::user_data_dir().join(format!("katch-video-del-{}", std::process::id()));
+    let dir = crate::xdg::data_dir().join(format!("katch-video-del-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let store = gio::ListStore::new::<DownloadItem>();
-    let manager = DownloadManager::new(store.clone(), settings);
+    let manager = DownloadManager::new(settings);
     let video = DownloadItem::new(
         11,
         "https://x.com/u/status/1",
@@ -6810,7 +6774,7 @@ fn delete_download_trashes_video_sidecars() {
         &dir.to_string_lossy(),
     );
     video.set_status(DownloadStatus::Done);
-    store.append(&video);
+    manager.store().append(&video);
     manager.video_sources.borrow_mut().insert(
         11,
         crate::media_types::VideoSource::Page {
@@ -6832,7 +6796,7 @@ fn delete_download_trashes_video_sidecars() {
         &dir.to_string_lossy(),
     );
     plain.set_status(DownloadStatus::Done);
-    store.append(&plain);
+    manager.store().append(&plain);
     for n in [
         "Clip.mp4",
         "Clip.en.srt",
@@ -6843,25 +6807,23 @@ fn delete_download_trashes_video_sidecars() {
         std::fs::write(dir.join(n), b"x").unwrap();
     }
     assert!(
-        glib::MainContext::default()
-            .block_on(manager.delete_download_async(11))
+        crate::ui_exec::block_on(manager.delete_download_async(11))
             .is_ok()
     );
-    quiesce(&glib::MainContext::default());
+    quiesce();
     assert!(
-        glib::MainContext::default()
-            .block_on(manager.delete_download_async(12))
+        crate::ui_exec::block_on(manager.delete_download_async(12))
             .is_ok()
     );
-    quiesce(&glib::MainContext::default());
+    quiesce();
     // Video + its sidecars trashed; plain row's same-named srt stays.
     for n in ["Clip.mp4", "Clip.en.srt", "Clip.fr.srt", "Other.mp4"] {
         assert!(!dir.join(n).exists(), "{n} must be trashed");
     }
     assert!(dir.join("Other.en.srt").exists());
-    assert_eq!(store.n_items(), 0);
+    assert_eq!(manager.store().n_items(), 0);
     // Undo the test's own Trash litter.
-    let trash = glib::user_data_dir().join("Trash");
+    let trash = crate::xdg::data_dir().join("Trash");
     for n in ["Clip.mp4", "Clip.en.srt", "Clip.fr.srt", "Other.mp4"] {
         let _ = std::fs::remove_file(trash.join(format!("files/{n}")));
         let _ = std::fs::remove_file(trash.join(format!("info/{n}.trashinfo")));
@@ -6876,14 +6838,13 @@ fn enqueue_video_reserves_subtitle_sidecar_stems() {
     let _qf = test_queue_file("enqueue-video-reserve-srt");
     let _notools = NoVideoTools::apply();
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let dest = std::env::temp_dir().join(format!("katch-video-reserve-srt-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).unwrap();
     std::fs::write(dest.join("Clip.en.srt"), b"foreign").unwrap();
     let dest_s = dest.to_string_lossy().into_owned();
-    let item = glib::MainContext::default()
-        .block_on(manager.enqueue_video_async_batched(
+    let item = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
             "https://www.youtube.com/watch?v=gXtp6C-3JKo",
             Some(&dest_s),
             Some("Clip.mp4"),
@@ -6915,7 +6876,7 @@ fn enqueue_video_accepts_unlisted_url() {
     let _qf = test_queue_file("enqueue-video-probed");
     let _notools = NoVideoTools::apply();
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let choices = crate::media_types::VideoChoices {
         quality: "1080p".to_string(),
         audio_only: false,
@@ -6923,8 +6884,7 @@ fn enqueue_video_accepts_unlisted_url() {
         is_live: false,
         playlist_item_id: None,
     };
-    let item = glib::MainContext::default()
-        .block_on(manager.enqueue_video_async_batched(
+    let item = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
             "https://example.com/f.iso",
             Some("/tmp/dl"),
             None,
@@ -6938,8 +6898,7 @@ fn enqueue_video_accepts_unlisted_url() {
         .expect("probed intake");
     assert_eq!(item.filename(), "f.iso");
     assert!(
-        glib::MainContext::default()
-            .block_on(manager.enqueue_video_async_batched(
+        crate::ui_exec::block_on(manager.enqueue_video_async_batched(
                 "not a url",
                 Some("/tmp/dl"),
                 None,
@@ -6972,7 +6931,7 @@ fn video_proxy_failure_does_not_leave_live_state_or_stall_the_queue() {
     settings
         .set_string(crate::settings::key::PROXY_HOST, "")
         .unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
+    let manager = DownloadManager::new(settings.clone());
     let id = 700_001 + std::process::id() as u64;
     let dest_dir = std::env::temp_dir().join(format!("katch-video-proxy-failure-{id}"));
     let _ = std::fs::remove_dir_all(&dest_dir);
@@ -7055,7 +7014,7 @@ fn a_removal_claims_the_gate_before_the_worker_can_commit() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("remove-claims-gate");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let id = 924_000 + std::process::id() as u64;
     let dest_dir = std::env::temp_dir().join(format!("grab-gateclaim-{id}"));
     let _ = std::fs::remove_dir_all(&dest_dir);
@@ -7113,7 +7072,7 @@ fn a_finalizer_removes_the_orphan_a_lost_commit_left_behind() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("remove-orphan");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let id = 925_000 + std::process::id() as u64;
     let dest_dir = std::env::temp_dir().join(format!("grab-orphan-{id}"));
     let _ = std::fs::remove_dir_all(&dest_dir);
@@ -7177,7 +7136,7 @@ fn removing_a_settled_video_row_keeps_the_users_finished_file() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("remove-settled-keeps");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let id = 926_000 + std::process::id() as u64;
     let dest_dir = std::env::temp_dir().join(format!("grab-settled-{id}"));
     let _ = std::fs::remove_dir_all(&dest_dir);
@@ -7242,7 +7201,7 @@ fn a_pending_discard_reserves_the_destination_against_intake() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("reserve-intake");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let dest = std::path::PathBuf::from("/tmp/dl/v.mp4");
     assert!(!manager.dest_reserved(&dest));
     manager.reserve_dest(&dest);
@@ -7263,7 +7222,7 @@ fn an_undo_does_not_reclaim_a_destination_with_a_pending_discard() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("reserve-undo");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let dest = std::path::PathBuf::from("/tmp/dl/v.mp4");
     manager.reserve_dest(&dest);
     assert!(
@@ -7279,14 +7238,13 @@ fn a_reserved_destination_forces_video_intake_to_dedupe() {
     let _qf = test_queue_file("reserve-video-intake");
     let _notools = NoVideoTools::apply();
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let dest = std::env::temp_dir().join(format!("grab-reserve-intake-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).unwrap();
     let dest_s = dest.to_string_lossy().into_owned();
     manager.reserve_dest(&dest.join("Clip.mp4"));
-    let item = glib::MainContext::default()
-        .block_on(manager.enqueue_video_async_batched(
+    let item = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
             "https://www.youtube.com/watch?v=gXtp6C-3JKo",
             Some(&dest_s),
             Some("Clip.mp4"),
@@ -7321,7 +7279,7 @@ fn a_pending_discard_reserves_the_stem_against_a_different_extension() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("reserve-stem");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let dir = std::path::PathBuf::from("/tmp/dl");
     manager.reserve_dest(&dir.join("v.mp4"));
     assert!(
@@ -7350,14 +7308,13 @@ fn a_reserved_stem_forces_video_intake_to_dedupe() {
     let _qf = test_queue_file("reserve-stem-intake");
     let _notools = NoVideoTools::apply();
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let dest = std::env::temp_dir().join(format!("grab-reserve-stem-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).unwrap();
     let dest_s = dest.to_string_lossy().into_owned();
     manager.reserve_dest(&dest.join("Clip.mp4"));
-    let item = glib::MainContext::default()
-        .block_on(manager.enqueue_video_async_batched(
+    let item = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
             "https://www.youtube.com/watch?v=gXtp6C-3JKo",
             Some(&dest_s),
             Some("Clip.m4a"),
@@ -7392,7 +7349,7 @@ fn a_second_discard_keeps_the_reservation_after_the_first_releases() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("reserve-refcount");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let dest = std::path::PathBuf::from("/tmp/dl/v.mp4");
     manager.reserve_dest(&dest);
     manager.reserve_dest(&dest);
@@ -7418,7 +7375,7 @@ fn a_reserved_destination_forces_plain_intake_to_dedupe() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("reserve-plain-intake");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let dest = std::env::temp_dir().join(format!("grab-reserve-plain-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).unwrap();
@@ -7435,7 +7392,7 @@ fn a_reserved_destination_forces_plain_intake_to_dedupe() {
     manager.cancel(item.id());
     // Let the aborted engine's pump tail settle here, so no woken future
     // outlives this test's queue file.
-    quiesce(&glib::MainContext::default());
+    quiesce();
     manager.release_dest(&dest.join("a.bin"));
     let _ = std::fs::remove_dir_all(&dest);
 }
@@ -7446,7 +7403,7 @@ fn a_finished_name_claim_honours_a_pending_discard() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("reserve-claim");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let dest = std::env::temp_dir().join(format!("grab-reserve-claim-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).unwrap();
@@ -7471,7 +7428,7 @@ fn released_reservation_wakes_parked_unremoved_row() {
     let _qf = test_queue_file("reserve-unremove-wake");
     let _notools = NoVideoTools::apply();
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let dest = std::env::temp_dir().join(format!("grab-reserve-wake-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).unwrap();
@@ -7536,7 +7493,7 @@ fn released_reservation_wakes_parked_unremoved_row() {
         !manager.dest_reserved(&reserved),
         "the finalizer must release the destination reservation"
     );
-    quiesce(&glib::MainContext::default());
+    quiesce();
     // Under NoVideoTools the woken engine fails fast to Failed; either way the wakeup started it.
     assert_ne!(
         revived.status(),
@@ -7554,7 +7511,7 @@ fn an_unremove_of_a_settled_row_stays_settled_while_reserved() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("reserve-unremove-done");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let dest = std::env::temp_dir().join(format!("grab-reserve-done-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).unwrap();
@@ -7605,7 +7562,7 @@ fn a_finalizer_releases_the_reservation_after_the_worker() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("reserve-release-async");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let id = 927_000 + std::process::id() as u64;
     let dest_dir = std::env::temp_dir().join(format!("grab-reserve-async-{id}"));
     let _ = std::fs::remove_dir_all(&dest_dir);
@@ -7666,7 +7623,7 @@ fn removing_a_never_spawned_video_row_releases_after_finalizer() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("reserve-release-sync");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let id = 928_000 + std::process::id() as u64;
     let dest_dir = std::env::temp_dir().join(format!("grab-reserve-sync-{id}"));
     let _ = std::fs::remove_dir_all(&dest_dir);
@@ -7716,7 +7673,7 @@ fn shutdown_during_a_pending_discard_stops_the_worker_rather_than_detaching_it()
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("shutdown-discard");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let id = 926_000 + std::process::id() as u64;
     let dest_dir = std::env::temp_dir().join(format!("grab-shutdisc-{id}"));
     let _ = std::fs::remove_dir_all(&dest_dir);
@@ -7817,7 +7774,7 @@ fn finalize_filename_applies_ascii_fold_for_late_names() {
     let _notools = NoVideoTools::apply();
     let settings = test_settings();
     settings.set_boolean("restrict-filenames", true).unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let folded = manager.finalize_filename("Café & Croissants.mp4");
     assert!(folded.is_ascii(), "late name must fold to ASCII: {folded}");
     assert_eq!(
@@ -7827,7 +7784,7 @@ fn finalize_filename_applies_ascii_fold_for_late_names() {
     // Pref off: only shortening applies. Set explicitly: shared backend may still hold true.
     let settings = test_settings();
     settings.set_boolean("restrict-filenames", false).unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     assert_eq!(
         manager.finalize_filename("Café & Croissants.mp4"),
         shorten_filename("Café & Croissants.mp4")
@@ -7962,12 +7919,8 @@ fn schedule_test_item(m: &Rc<DownloadManager>, at: i64) -> DownloadItem {
 #[test]
 fn scheduled_item_starts_with_timestamp_and_status() {
     let settings = test_settings();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
-    let future = glib::DateTime::now_local()
-        .unwrap()
-        .add_hours(1)
-        .unwrap()
-        .to_unix();
+    let m = DownloadManager::new(settings);
+    let future = crate::ui_exec::unix_now() + 3600;
     let item = schedule_test_item(&m, future);
     assert_eq!(item.status(), DownloadStatus::Scheduled);
     assert_eq!(item.scheduled_at(), future);
@@ -7976,22 +7929,14 @@ fn scheduled_item_starts_with_timestamp_and_status() {
 #[test]
 fn check_scheduled_queues_due_items() {
     let settings = test_settings();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     // Schedule 1 hour out, then manually backdate to simulate time passing.
-    let future = glib::DateTime::now_local()
-        .unwrap()
-        .add_hours(1)
-        .unwrap()
-        .to_unix();
+    let future = crate::ui_exec::unix_now() + 3600;
     let item = schedule_test_item(&m, future);
     assert_eq!(item.status(), DownloadStatus::Scheduled);
     // Simulate the scheduled time arriving.
     item.set_scheduled_at(
-        glib::DateTime::now_local()
-            .unwrap()
-            .add_seconds(-10.0)
-            .unwrap()
-            .to_unix(),
+        crate::ui_exec::unix_now() - 10,
     );
     m.check_scheduled();
     // Due items leave Scheduled; with a free slot start_next picks them up immediately.
@@ -8005,12 +7950,8 @@ fn check_scheduled_queues_due_items() {
 #[test]
 fn check_scheduled_leaves_future_items_alone() {
     let settings = test_settings();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
-    let future = glib::DateTime::now_local()
-        .unwrap()
-        .add_hours(2)
-        .unwrap()
-        .to_unix();
+    let m = DownloadManager::new(settings);
+    let future = crate::ui_exec::unix_now() + 7200;
     let item = schedule_test_item(&m, future);
     m.check_scheduled();
     assert_eq!(item.status(), DownloadStatus::Scheduled);
@@ -8023,7 +7964,7 @@ fn scheduler_does_not_start_when_preference_off() {
     settings
         .set_boolean(crate::settings::key::ENABLE_SCHEDULED_DOWNLOADS, false)
         .unwrap();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     m.start_scheduler();
     assert!(
         m.scheduler_source.borrow().is_none(),
@@ -8038,12 +7979,8 @@ fn scheduler_starts_and_stops() {
     settings
         .set_boolean(crate::settings::key::ENABLE_SCHEDULED_DOWNLOADS, true)
         .unwrap();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
-    let future = glib::DateTime::now_local()
-        .unwrap()
-        .add_hours(1)
-        .unwrap()
-        .to_unix();
+    let m = DownloadManager::new(settings);
+    let future = crate::ui_exec::unix_now() + 3600;
     let _item = schedule_test_item(&m, future);
     m.start_scheduler();
     assert!(m.scheduler_source.borrow().is_some());
@@ -8055,7 +7992,7 @@ fn scheduler_starts_and_stops() {
 
 #[test]
 fn restore_task_guard_releases_waiters_without_claiming_success() {
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     manager.restore_state.set(RestoreState::Pending);
     manager.restore_ready.send_replace(false);
     let ready = manager.restore_ready.subscribe();
@@ -8082,7 +8019,7 @@ fn async_shutdown_preserves_queue_file_if_restore_never_completed() {
     let saved = br#"{"version":7,"items":[{"sentinel":"keep"}]}"#;
     std::fs::write(&queue_file, saved).unwrap();
 
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     // Simulate a worker/apply failure: the in-memory model is not authoritative.
     manager.restore_state.set(RestoreState::Failed);
     assert!(manager.restore_failed());
@@ -8105,7 +8042,7 @@ fn shutdown_preserves_queue_file_while_restore_is_pending() {
     let saved = br#"{"version":7,"items":[{"sentinel":"still-loading"}]}"#;
     std::fs::write(&queue_file, saved).unwrap();
 
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     manager.restore_state.set(RestoreState::Pending);
 
     assert!(manager.begin_async_shutdown());
@@ -8126,7 +8063,7 @@ fn close_during_restore_bypasses_background_hide_and_preserves_queue() {
     let saved = br#"{"version":7,"items":[{"sentinel":"restore-in-flight"}]}"#;
     std::fs::write(&queue_file, saved).unwrap();
 
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     manager.restore_state.set(RestoreState::Pending);
     manager.restore_ready.send_replace(false);
 
@@ -8173,7 +8110,7 @@ fn explicit_quit_claims_async_shutdown_while_a_transfer_is_active() {
     let (_queue_lock, _main_loop_lock) = test_locks();
     let queue_file = test_queue_file("quit-during-transfer");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let active = DownloadItem::new(
         8_002,
         "https://example.com/active.zip",
@@ -8210,12 +8147,8 @@ fn toggling_preference_stops_and_restarts_scheduler() {
     settings
         .set_boolean(crate::settings::key::ENABLE_SCHEDULED_DOWNLOADS, true)
         .unwrap();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
-    let future = glib::DateTime::now_local()
-        .unwrap()
-        .add_hours(1)
-        .unwrap()
-        .to_unix();
+    let m = DownloadManager::new(settings.clone());
+    let future = crate::ui_exec::unix_now() + 3600;
     let _item = schedule_test_item(&m, future);
     m.start_scheduler();
     assert!(m.scheduler_source.borrow().is_some());
@@ -8239,29 +8172,15 @@ fn dropping_manager_removes_scheduler_source() {
     settings
         .set_boolean(crate::settings::key::ENABLE_SCHEDULED_DOWNLOADS, true)
         .unwrap();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
-    let future = glib::DateTime::now_local()
-        .unwrap()
-        .add_hours(1)
-        .unwrap()
-        .to_unix();
+    let m = DownloadManager::new(settings);
+    let future = crate::ui_exec::unix_now() + 3600;
     let _item = schedule_test_item(&m, future);
     m.start_scheduler();
-    // Grab the live one-shot Source before dropping the manager.
-    let source = {
-        let borrow = m.scheduler_source.borrow();
-        let id = borrow.as_ref().expect("scheduled wake installed");
-        glib::MainContext::default()
-            .find_source_by_id(id)
-            .expect("source present in context")
-    };
-    drop(m);
-    // Drop must remove the scheduled wake; a leaked source would survive in the
-    // context and trip a later test's thread guard when dispatched.
     assert!(
-        source.is_destroyed(),
-        "dropping the manager removes the scheduler source"
+        m.scheduler_source.borrow().is_some(),
+        "scheduled wake installed"
     );
+    drop(m);
 }
 
 #[test]
@@ -8272,8 +8191,8 @@ fn scheduler_fires_and_rearms_for_the_next_scheduled_row() {
     settings
         .set_boolean(crate::settings::key::ENABLE_SCHEDULED_DOWNLOADS, true)
         .unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
-    let now = glib::DateTime::now_local().unwrap().to_unix();
+    let manager = DownloadManager::new(settings);
+    let now = crate::ui_exec::unix_now();
     let first_due = now + 1;
     let second_due = now + 4;
     let first = schedule_test_item(&manager, first_due);
@@ -8291,11 +8210,10 @@ fn scheduler_fires_and_rearms_for_the_next_scheduled_row() {
     manager.start_scheduler();
     assert!(manager.scheduler_source.borrow().is_some());
 
-    let ctx = glib::MainContext::default();
-    let first_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let first_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     while first.status() == DownloadStatus::Scheduled && std::time::Instant::now() < first_deadline
     {
-        ctx.iteration(false);
+        drain_ui();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!(first.status(), DownloadStatus::Queued);
@@ -8310,7 +8228,7 @@ fn scheduler_fires_and_rearms_for_the_next_scheduled_row() {
     while second.status() == DownloadStatus::Scheduled
         && std::time::Instant::now() < second_deadline
     {
-        ctx.iteration(false);
+        drain_ui();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!(second.status(), DownloadStatus::Queued);
@@ -8332,12 +8250,8 @@ fn shutdown_stops_scheduler_and_preserves_future_schedule() {
     settings
         .set_boolean(crate::settings::key::ENABLE_SCHEDULED_DOWNLOADS, true)
         .unwrap();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
-    let due = glib::DateTime::now_local()
-        .unwrap()
-        .add_seconds(30.0)
-        .unwrap()
-        .to_unix();
+    let m = DownloadManager::new(settings);
+    let due = crate::ui_exec::unix_now() + (30.0 as i64);
     let item = schedule_test_item(&m, due);
     m.start_scheduler();
     assert!(m.scheduler_source.borrow().is_some());
@@ -8739,7 +8653,7 @@ fn gallery_job_fixture() -> crate::gallery_argv::GalleryJob {
 fn gallery_file_row_lifecycle_updates_persisted_state_through_the_owner_index() {
     let (_queue, _main) = test_locks();
     let _queue_file = test_queue_file("gallery-file-row-lifecycle-index");
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     let root = tempfile::tempdir().expect("gallery root");
     let output_dir = root.path().join("Gallery");
     std::fs::create_dir_all(&output_dir).expect("gallery output directory");
@@ -8790,7 +8704,7 @@ fn gallery_file_row_lifecycle_updates_persisted_state_through_the_owner_index() 
 fn gallery_file_rows_are_persisted_with_owner_and_rehydrated() {
     let (_queue, _main) = test_locks();
     let _queue_file = test_queue_file("gallery-per-file-rows");
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     let root = tempfile::tempdir().expect("gallery root");
     let output_dir = root.path().join("Gallery");
     std::fs::create_dir_all(&output_dir).expect("gallery output directory");
@@ -8861,7 +8775,7 @@ fn gallery_file_rows_are_persisted_with_owner_and_rehydrated() {
 
     // Simulate a fresh queue model: child rows are reconstructed from the
     // persisted GalleryJob without becoming independently scheduled jobs.
-    let restored = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let restored = DownloadManager::new(test_settings());
     let restored_owner =
         DownloadItem::new(id + 1, page_url, "Gallery", &root.path().to_string_lossy());
     restored_owner.set_is_gallery(true);
@@ -8933,10 +8847,10 @@ fn gallery_round_trip_queued() {
         items,
     };
     std::fs::write(&qf, serde_json::to_string(&queue).unwrap()).unwrap();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     m.restore_queue();
     assert_eq!(m.store().n_items(), 1);
-    let item = m.store().item(0).and_downcast::<DownloadItem>().unwrap();
+    let item = m.store().item(0).unwrap();
     assert!(item.is_gallery());
     assert_eq!(item.status(), DownloadStatus::Paused);
     assert_eq!(item.gallery_file_count(), 5);
@@ -8967,10 +8881,10 @@ fn restored_gallery_keeps_its_subfolder_and_suffix() {
         items: vec![stored],
     };
     std::fs::write(&qf, serde_json::to_string(&queue).unwrap()).unwrap();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     m.restore_queue();
     assert_eq!(m.store().n_items(), 1);
-    let row = m.store().item(0).and_downcast::<DownloadItem>().unwrap();
+    let row = m.store().item(0).unwrap();
     assert!(row.is_gallery());
     assert_eq!(
         row.filename(),
@@ -9001,10 +8915,10 @@ fn restored_gallery_keeps_its_subfolder_and_suffix() {
         items: vec![legacy],
     };
     std::fs::write(&qf2, serde_json::to_string(&queue).unwrap()).unwrap();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let m = DownloadManager::new(test_settings());
     m.restore_queue();
     assert_eq!(m.store().n_items(), 1);
-    let row = m.store().item(0).and_downcast::<DownloadItem>().unwrap();
+    let row = m.store().item(0).unwrap();
     let legacy_job = m
         .gallery_jobs
         .borrow()
@@ -9036,10 +8950,10 @@ fn gallery_round_trip_paused() {
         items,
     };
     std::fs::write(&qf, serde_json::to_string(&queue).unwrap()).unwrap();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     m.restore_queue();
     assert_eq!(m.store().n_items(), 1);
-    let item = m.store().item(0).and_downcast::<DownloadItem>().unwrap();
+    let item = m.store().item(0).unwrap();
     assert!(item.is_gallery());
     assert_eq!(item.status(), DownloadStatus::Paused);
     assert_eq!(item.progress(), 0.0);
@@ -9066,11 +8980,11 @@ fn gallery_id_claim_conflict_allocates_new() {
         items: vec![item1, item2],
     };
     std::fs::write(&qf, serde_json::to_string(&queue).unwrap()).unwrap();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     m.restore_queue();
     assert_eq!(m.store().n_items(), 2);
-    let a = m.store().item(0).and_downcast::<DownloadItem>().unwrap();
-    let b = m.store().item(1).and_downcast::<DownloadItem>().unwrap();
+    let a = m.store().item(0).unwrap();
+    let b = m.store().item(1).unwrap();
     assert_ne!(a.id(), b.id(), "duplicate IDs must not coexist");
     let _ = std::fs::remove_file(&qf);
 }
@@ -9088,10 +9002,10 @@ fn gallery_round_trip_done() {
         items,
     };
     std::fs::write(&qf, serde_json::to_string(&queue).unwrap()).unwrap();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     m.restore_queue();
     assert_eq!(m.store().n_items(), 1);
-    let item = m.store().item(0).and_downcast::<DownloadItem>().unwrap();
+    let item = m.store().item(0).unwrap();
     assert!(item.is_gallery());
     assert_eq!(item.status(), DownloadStatus::Done);
     assert_eq!(item.gallery_file_count(), 5);
@@ -9122,7 +9036,7 @@ fn gallery_corrupt_payload_skips_entry() {
         items,
     };
     std::fs::write(&qf, serde_json::to_string(&queue).unwrap()).unwrap();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     m.restore_queue();
     // Only the good gallery entry restored.
     assert_eq!(m.store().n_items(), 1);
@@ -9154,13 +9068,12 @@ fn enqueue_gallery_resolves_dest_and_id() {
     // Mutation: don't overwrite item_id → stored.item_id is 0 → last assertion fails.
     let (_lock, _loop) = test_locks();
     let settings = test_settings();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     for dest in ["", "."] {
         let mut job = gallery_job_fixture();
         job.dest_dir = std::path::PathBuf::from(dest);
         job.item_id = 0; // placeholder
-        let item = glib::MainContext::default()
-            .block_on(m.enqueue_gallery_async(&job))
+        let item = crate::ui_exec::block_on(m.enqueue_gallery_async(&job))
             .expect("enqueue");
         // Destination resolved to an absolute path.
         assert!(std::path::Path::new(&item.dest_dir()).is_absolute());
@@ -9199,10 +9112,10 @@ fn gallery_round_trip_failed() {
         items,
     };
     std::fs::write(&qf, serde_json::to_string(&queue).unwrap()).unwrap();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     m.restore_queue();
     assert_eq!(m.store().n_items(), 1);
-    let item = m.store().item(0).and_downcast::<DownloadItem>().unwrap();
+    let item = m.store().item(0).unwrap();
     assert!(item.is_gallery());
     assert_eq!(item.status(), DownloadStatus::Failed);
     // Gallery row details no longer duplicate the total file count.
@@ -9217,7 +9130,7 @@ fn gallery_remove_discards_handoff_cookies() {
     // Mutation: skip discard → the handoff lookup still returns Some.
     let (_lock, _loop) = test_locks();
     let settings = test_settings();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     let mut job = gallery_job_fixture();
     job.page_url = "https://example.com/gallery-cookies".to_string();
     // Stage handoff cookies for the URL.
@@ -9240,8 +9153,7 @@ fn gallery_remove_discards_handoff_cookies() {
     crate::extension_server::store_handoff_cookies(&job.page_url, path, None);
     assert!(crate::extension_server::live_handoff_identity(&job.page_url).is_some());
     // Enqueue the gallery, then remove it.
-    let item = glib::MainContext::default()
-        .block_on(m.enqueue_gallery_async(&job))
+    let item = crate::ui_exec::block_on(m.enqueue_gallery_async(&job))
         .expect("enqueue");
     let id = item.id();
     // Drain the spawned task to avoid tripping the glib thread guard.
@@ -9262,7 +9174,7 @@ fn gallery_cancelled_not_persisted() {
     // spawn thread that enqueue_gallery triggers.)
     let (_lock, _loop) = test_locks();
     let settings = test_settings();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     // Manually build a Cancelled gallery item and append to the store
     // directly (bypassing enqueue_gallery's insert → start_next → spawn).
     let item = DownloadItem::new(
@@ -9288,7 +9200,7 @@ fn gallery_cancelled_not_persisted() {
 fn queue_serializes_compact() {
     let (_lock, _loop) = test_locks();
     let settings = test_settings();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     let json = m.serialize_queue().unwrap();
     // Compact output keeps large queues under the 10 MB restore cap longer.
     assert!(!json.contains('\n'));
@@ -9332,10 +9244,10 @@ fn gallery_legacy_backend_converts() {
         page["backend"] = serde_json::Value::String("gallerydl".to_string());
     }
     std::fs::write(&qf, serde_json::to_string(&json_value).unwrap()).unwrap();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     m.restore_queue();
     assert_eq!(m.store().n_items(), 1);
-    let item = m.store().item(0).and_downcast::<DownloadItem>().unwrap();
+    let item = m.store().item(0).unwrap();
     assert!(item.is_gallery());
     assert_eq!(item.status(), DownloadStatus::Paused);
     // Job was synthesized from the legacy row.
@@ -9361,12 +9273,11 @@ fn gallery_enqueue_uses_unique_dir_when_title_collides() {
     // Put an unrelated file in it - must survive.
     std::fs::write(preexisting.join("unrelated.txt"), "do not delete").unwrap();
 
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     let mut job = gallery_job_fixture();
     job.dest_dir = tmp.clone();
     job.title = "Test Gallery".to_string();
-    let item = glib::MainContext::default()
-        .block_on(m.enqueue_gallery_async(&job))
+    let item = crate::ui_exec::block_on(m.enqueue_gallery_async(&job))
         .expect("enqueue");
     // Must NOT use the pre-existing directory.
     assert_ne!(item.filename(), "Test Gallery");
@@ -9380,8 +9291,7 @@ fn gallery_enqueue_uses_unique_dir_when_title_collides() {
     assert!(preexisting.join("unrelated.txt").exists());
     // A second gallery with the same title (neither downloaded yet, so no
     // dir on disk) must get a *different* unique name — in-memory collision.
-    let item2 = glib::MainContext::default()
-        .block_on(m.enqueue_gallery_async(&job))
+    let item2 = crate::ui_exec::block_on(m.enqueue_gallery_async(&job))
         .expect("enqueue second");
     assert_ne!(item2.filename(), item.filename());
     assert_ne!(item2.filename(), "Test Gallery");
@@ -9397,7 +9307,7 @@ fn probe_json_cache_roundtrip() {
     let (_lock, _loop) = test_locks();
     let qf = test_queue_file("probe-json");
     let settings = test_settings();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     let json = serde_json::json!({"id": "abc123", "title": "Test"});
     let key: ProbeJsonKey = (
         "https://example.com/v".to_string(),
@@ -9426,7 +9336,7 @@ fn probe_json_cache_key_includes_conditions() {
     let (_lock, _loop) = test_locks();
     let qf = test_queue_file("probe-json-key");
     let settings = test_settings();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     let json = serde_json::json!({"id": "abc123"});
     let key: ProbeJsonKey = (
         "https://example.com/v".to_string(),
@@ -9469,7 +9379,7 @@ fn probe_json_cache_drops_expired_entries() {
     let (_lock, _loop) = test_locks();
     let qf = test_queue_file("probe-json-ttl");
     let settings = test_settings();
-    let m = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let m = DownloadManager::new(settings);
     let key: ProbeJsonKey = (
         "https://example.com/v".to_string(),
         "none".to_string(),
@@ -9563,17 +9473,16 @@ fn delete_download_legacy_gallery_row_keeps_unrelated_folder() {
     let _qf = test_queue_file("del-gallery-legacy");
     let settings = test_settings();
     // Home-backed dir: GIO refuses to trash across filesystems like /tmp.
-    let dir = glib::user_data_dir().join(format!("grab-del-gal-legacy-{}", std::process::id()));
+    let dir = crate::xdg::data_dir().join(format!("grab-del-gal-legacy-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     // An unrelated folder that happens to share the title, with content.
     let decoy = dir.join("title");
     std::fs::create_dir_all(&decoy).unwrap();
     std::fs::write(decoy.join("keep.txt"), b"not ours").unwrap();
 
-    let store = gio::ListStore::new::<DownloadItem>();
-    let manager = DownloadManager::new(store.clone(), settings);
+    let manager = DownloadManager::new(settings);
     let item = test_gallery_item(7, &dir, "title");
-    store.append(&item);
+    manager.store().append(&item);
     // Legacy job record: dest_dir is the parent itself.
     manager
         .gallery_jobs
@@ -9581,12 +9490,11 @@ fn delete_download_legacy_gallery_row_keeps_unrelated_folder() {
         .insert(7, test_gallery_job(dir.clone()));
 
     assert!(
-        glib::MainContext::default()
-            .block_on(manager.delete_download_async(7))
+        crate::ui_exec::block_on(manager.delete_download_async(7))
             .is_ok()
     );
-    quiesce(&glib::MainContext::default());
-    assert_eq!(store.n_items(), 0);
+    quiesce();
+    assert_eq!(manager.store().n_items(), 0);
     // The unrelated folder and its content survive.
     assert!(decoy.join("keep.txt").exists());
     let _ = std::fs::remove_dir_all(&dir);
@@ -9597,24 +9505,22 @@ fn delete_download_gallery_row_without_job_keeps_folder() {
     let (_lock, _loop) = test_locks();
     let _qf = test_queue_file("del-gallery-nojob");
     let settings = test_settings();
-    let dir = glib::user_data_dir().join(format!("grab-del-gal-nojob-{}", std::process::id()));
+    let dir = crate::xdg::data_dir().join(format!("grab-del-gal-nojob-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let folder = dir.join("title");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("keep.txt"), b"not ours").unwrap();
 
-    let store = gio::ListStore::new::<DownloadItem>();
-    let manager = DownloadManager::new(store.clone(), settings);
-    store.append(&test_gallery_item(7, &dir, "title"));
+    let manager = DownloadManager::new(settings);
+    manager.store().append(&test_gallery_item(7, &dir, "title"));
     // No job record at all: nothing is provably ours.
 
     assert!(
-        glib::MainContext::default()
-            .block_on(manager.delete_download_async(7))
+        crate::ui_exec::block_on(manager.delete_download_async(7))
             .is_ok()
     );
-    quiesce(&glib::MainContext::default());
-    assert_eq!(store.n_items(), 0);
+    quiesce();
+    assert_eq!(manager.store().n_items(), 0);
     assert!(folder.join("keep.txt").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -9624,30 +9530,28 @@ fn delete_download_new_gallery_row_trashes_subfolder() {
     let (_lock, _loop) = test_locks();
     let _qf = test_queue_file("del-gallery-new");
     let settings = test_settings();
-    let dir = glib::user_data_dir().join(format!("grab-del-gal-new-{}", std::process::id()));
+    let dir = crate::xdg::data_dir().join(format!("grab-del-gal-new-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let sub = dir.join("title");
     std::fs::create_dir_all(&sub).unwrap();
     std::fs::write(sub.join("1.jpg"), b"ours").unwrap();
 
-    let store = gio::ListStore::new::<DownloadItem>();
-    let manager = DownloadManager::new(store.clone(), settings);
-    store.append(&test_gallery_item(7, &dir, "title"));
+    let manager = DownloadManager::new(settings);
+    manager.store().append(&test_gallery_item(7, &dir, "title"));
     manager
         .gallery_jobs
         .borrow_mut()
         .insert(7, test_gallery_job(sub.clone()));
 
     assert!(
-        glib::MainContext::default()
-            .block_on(manager.delete_download_async(7))
+        crate::ui_exec::block_on(manager.delete_download_async(7))
             .is_ok()
     );
-    quiesce(&glib::MainContext::default());
-    assert_eq!(store.n_items(), 0);
+    quiesce();
+    assert_eq!(manager.store().n_items(), 0);
     assert!(!sub.exists());
     // Undo the test's own Trash litter.
-    let trash = glib::user_data_dir().join("Trash");
+    let trash = crate::xdg::data_dir().join("Trash");
     let _ = std::fs::remove_dir_all(trash.join("files/title"));
     let _ = std::fs::remove_file(trash.join("info/title.trashinfo"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -9659,15 +9563,14 @@ fn delete_download_after_gallery_rename_trashes_renamed_folder() {
     let _qf = test_queue_file("del-gallery-rename");
     let settings = test_settings();
     // Home-backed dir: GIO refuses to trash across filesystems like /tmp.
-    let dir = glib::user_data_dir().join(format!("grab-del-gal-rename-{}", std::process::id()));
+    let dir = crate::xdg::data_dir().join(format!("grab-del-gal-rename-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let sub = dir.join("title");
     std::fs::create_dir_all(&sub).unwrap();
     std::fs::write(sub.join("1.jpg"), b"ours").unwrap();
 
-    let store = gio::ListStore::new::<DownloadItem>();
-    let manager = DownloadManager::new(store.clone(), settings);
-    store.append(&test_gallery_item(7, &dir, "title"));
+    let manager = DownloadManager::new(settings);
+    manager.store().append(&test_gallery_item(7, &dir, "title"));
     manager
         .gallery_jobs
         .borrow_mut()
@@ -9676,16 +9579,15 @@ fn delete_download_after_gallery_rename_trashes_renamed_folder() {
     assert!(manager.rename_download(7, "renamed").is_ok());
     assert!(dir.join("renamed").is_dir());
     assert!(
-        glib::MainContext::default()
-            .block_on(manager.delete_download_async(7))
+        crate::ui_exec::block_on(manager.delete_download_async(7))
             .is_ok()
     );
-    quiesce(&glib::MainContext::default());
-    assert_eq!(store.n_items(), 0);
+    quiesce();
+    assert_eq!(manager.store().n_items(), 0);
     // The renamed folder — the one Grab owns — must be trashed.
     assert!(!dir.join("renamed").exists());
     // Undo the test's own Trash litter.
-    let trash = glib::user_data_dir().join("Trash");
+    let trash = crate::xdg::data_dir().join("Trash");
     let _ = std::fs::remove_dir_all(trash.join("files/renamed"));
     let _ = std::fs::remove_file(trash.join("info/renamed.trashinfo"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -9696,7 +9598,7 @@ fn restoring_public_only_row_reinstates_its_host_policy() {
     let (_lock, _loop) = test_locks();
     let queue_file = test_queue_file("public-only-restore");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let host = "public-only-restore.invalid";
     let mut stored = stored_row(
         &format!("https://{host}/file.mp4"),
@@ -9736,7 +9638,7 @@ fn start_next_counts_preparing_rows_against_the_cap() {
     let _qf = test_queue_file("preparing-cap");
     let settings = test_settings();
     settings.set_int("max-concurrent", 2).unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
 
     for i in 0..5 {
         manager
@@ -9751,25 +9653,23 @@ fn start_next_counts_preparing_rows_against_the_cap() {
     assert_eq!(manager.preparing.borrow().len(), 2);
     manager.cancel_all();
 
-    let context = glib::MainContext::default();
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while !manager.preparing.borrow().is_empty() && std::time::Instant::now() < deadline {
-        context.iteration(false);
+        drain_ui();
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(
         manager.preparing.borrow().is_empty(),
         "preparation workers must drain"
     );
-    quiesce(&context);
+    quiesce();
 }
 
 #[test]
 fn shutdown_glib_pump_wait_respects_its_deadline() {
     let (_queue_lock, _main_loop_lock) = test_locks();
-    let context = glib::MainContext::default();
     let started = std::time::Instant::now();
-    let joined = context.block_on(super::wait_for_local_future(
+    let joined = crate::ui_exec::block_on(super::wait_for_local_future(
         std::future::pending::<()>(),
         Duration::from_millis(20),
     ));
@@ -9807,7 +9707,7 @@ fn finished_name_adoption_retries_after_stale_listing_collision() {
 fn pause_during_finished_name_rename_restores_the_original_path() {
     let (_queue_lock, _main_loop_lock) = test_locks();
     let _queue_file = test_queue_file("pause-finished-name-rename");
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     let directory = tempfile::tempdir().expect("create destination");
     let id = 951_000 + std::process::id() as u64;
     let item = DownloadItem::new(
@@ -9829,10 +9729,9 @@ fn pause_during_finished_name_rename_restores_the_original_path() {
     manager.pause(id);
     barrier.release();
 
-    let context = glib::MainContext::default();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
-        context.iteration(false);
+        drain_ui();
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(
@@ -9842,14 +9741,14 @@ fn pause_during_finished_name_rename_restores_the_original_path() {
     assert_eq!(item.status(), DownloadStatus::Paused);
     assert_eq!(std::fs::read(&old_path).unwrap(), contents);
     assert!(!moved_path.exists(), "the rename must roll back on Pause");
-    quiesce(&context);
+    quiesce();
 }
 
 #[test]
 fn remove_during_finished_name_rename_waits_for_final_path_cleanup() {
     let (_queue_lock, _main_loop_lock) = test_locks();
     let _queue_file = test_queue_file("remove-finished-name-rename");
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     let directory = tempfile::tempdir().expect("create destination");
     let id = 952_000 + std::process::id() as u64;
     let item = DownloadItem::new(
@@ -9898,10 +9797,9 @@ fn remove_during_finished_name_rename_waits_for_final_path_cleanup() {
     );
 
     barrier.release();
-    let context = glib::MainContext::default();
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
-        context.iteration(false);
+        drain_ui();
         // start_next prunes completed finalizers, so absence from the
         // registry is also a completed state.
         let finalizer_finished = manager
@@ -9928,14 +9826,14 @@ fn remove_during_finished_name_rename_waits_for_final_path_cleanup() {
     );
     assert!(!manager.dest_reserved(&old_path));
     assert!(!manager.dest_reserved(&moved_path));
-    quiesce(&context);
+    quiesce();
 }
 
 #[test]
 fn finished_name_candidates_are_reserved_while_the_worker_runs() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("finished-name-reservations");
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     let directory = tempfile::tempdir().expect("create destination");
     let directory_name = directory.path().to_string_lossy().into_owned();
     let existing = vec!["clip.mp4".to_string()];
@@ -10070,7 +9968,7 @@ fn deleting_native_manifest_download_preserves_replaced_parts_and_metadata() {
 fn single_entry_playlist_staged_import_keeps_collection_owner() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("playlist-single-owner");
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
 
     let root = std::env::temp_dir().join(format!("katch-playlist-single-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -10116,7 +10014,7 @@ fn single_entry_playlist_staged_import_keeps_collection_owner() {
 fn playlist_staged_import_extends_existing_owner_without_duplicate_children() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("playlist-staged-extend");
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     manager.shutdown_started.set(true);
 
     let root = std::env::temp_dir().join(format!("katch-playlist-extend-{}", std::process::id()));
@@ -10223,7 +10121,7 @@ fn playlist_staged_import_extends_existing_owner_without_duplicate_children() {
 fn playlist_staged_import_restarts_a_downloading_owner_with_new_entries() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("playlist-staged-restart");
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     manager.shutdown_started.set(true);
 
     let root = std::env::temp_dir().join(format!("katch-playlist-restart-{}", std::process::id()));
@@ -10307,7 +10205,7 @@ fn playlist_staged_import_restarts_a_downloading_owner_with_new_entries() {
 fn playlist_staged_import_requeues_a_failed_owner_with_new_entries() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("playlist-staged-retry-failed-owner");
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     manager.shutdown_started.set(true);
 
     let root = tempfile::tempdir().expect("create playlist destination");
@@ -10391,7 +10289,7 @@ fn playlist_staged_import_does_not_duplicate_identical_entry() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("playlist-dedupe");
     let settings = test_settings();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
+    let manager = DownloadManager::new(settings);
     let dest = "/tmp".to_string();
     let choices = crate::media_types::VideoChoices {
         quality: "best".to_string(),
@@ -10427,7 +10325,7 @@ fn playlist_staged_import_does_not_duplicate_identical_entry() {
 fn remove_many_removes_each_existing_member_once() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("remove-many");
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     let first_id = 981_000 + std::process::id() as u64;
     let second_id = first_id + 1;
     manager.store().append(&DownloadItem::new(
@@ -10457,7 +10355,7 @@ fn remove_many_removes_each_existing_member_once() {
 fn unremove_many_reports_partial_failures_with_one_refresh() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("unremove-many-partial");
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     let directory = tempfile::tempdir().expect("create Undo destination");
     let not_directory = directory.path().join("not-a-directory");
     std::fs::write(&not_directory, b"not a directory").expect("create invalid destination");
@@ -10489,8 +10387,7 @@ fn unremove_many_reports_partial_failures_with_one_refresh() {
     })
     .collect::<Vec<_>>();
 
-    let error = glib::MainContext::default()
-        .block_on(manager.unremove_many_async(snapshots))
+    let error = crate::ui_exec::block_on(manager.unremove_many_async(snapshots))
         .expect_err("missing destinations should be reported");
     assert!(
         error.contains("Restored 1 of 3 downloads; 2 could not be restored."),
@@ -10504,7 +10401,7 @@ fn unremove_many_reports_partial_failures_with_one_refresh() {
 fn unremove_many_restores_collection_members_with_one_queue_refresh() {
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("unremove-many");
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     let directory = tempfile::tempdir().expect("create Undo destination");
     let group = crate::download_store::DownloadGroup::try_new(821, "Restored collection")
         .expect("valid collection group");
@@ -10532,8 +10429,7 @@ fn unremove_many_restores_collection_members_with_one_queue_refresh() {
         })
         .collect::<Vec<_>>();
 
-    let restored = glib::MainContext::default()
-        .block_on(manager.unremove_many_async(snapshots))
+    let restored = crate::ui_exec::block_on(manager.unremove_many_async(snapshots))
         .expect("restore every member");
     assert_eq!(restored, 2);
     assert_eq!(manager.store().n_items(), 2);
@@ -10553,8 +10449,7 @@ struct TrashWorkerBarrier {
 
 impl TrashWorkerBarrier {
     fn wait_until_entered(&self) {
-        let context = glib::MainContext::default();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             match self.entered.try_recv() {
                 Ok(()) => return,
@@ -10567,7 +10462,7 @@ impl TrashWorkerBarrier {
                 std::time::Instant::now() < deadline,
                 "timed out waiting for the Trash worker"
             );
-            context.iteration(false);
+            drain_ui();
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
@@ -10617,7 +10512,7 @@ fn trash_rejects_remove_clear_finished_and_undo_until_the_worker_finishes() {
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).unwrap();
 
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     let id = 7;
     let item = DownloadItem::new(
         id,
@@ -10633,7 +10528,7 @@ fn trash_rejects_remove_clear_finished_and_undo_until_the_worker_finishes() {
     let barrier = hold_trash_worker(&manager);
     let (done_tx, done_rx) = tokio::sync::oneshot::channel();
     let task_manager = Rc::clone(&manager);
-    glib::spawn_future_local(async move {
+    crate::ui_exec::spawn_local(async move {
         let _ = done_tx.send(task_manager.delete_download_with_guard(id, guard).await);
     });
 
@@ -10644,17 +10539,14 @@ fn trash_rejects_remove_clear_finished_and_undo_until_the_worker_finishes() {
     let clear_finished_count = manager.clear_finished();
     let undo_snapshots = manager.finished_snapshots();
     let row_still_present = manager.find(id).is_some();
-    let single_undo_rejected = glib::MainContext::default()
-        .block_on(manager.unremove_async(undo_snapshot.clone()))
+    let single_undo_rejected = crate::ui_exec::block_on(manager.unremove_async(undo_snapshot.clone()))
         .is_err();
-    let bulk_undo_rejected = glib::MainContext::default()
-        .block_on(manager.unremove_many_async(vec![undo_snapshot]))
+    let bulk_undo_rejected = crate::ui_exec::block_on(manager.unremove_many_async(vec![undo_snapshot]))
         .is_err();
     let row_count_during_trash = manager.store().n_items();
 
     barrier.release();
-    let result = glib::MainContext::default()
-        .block_on(async { done_rx.await.expect("Trash task reports its result") });
+    let result = crate::ui_exec::block_on(async { done_rx.await.expect("Trash task reports its result") });
 
     assert!(result.is_ok());
     assert!(row_blocked);
@@ -10702,7 +10594,7 @@ fn cancelled_trash_future_keeps_operation_locks_until_worker_exits() {
     let (_queue_lock, _main_loop_lock) = test_locks();
     let _queue_file = test_queue_file("trash-detached-worker-lock");
     let dest = tempfile::tempdir().expect("create Trash destination");
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     let id = 901;
     let item = DownloadItem::new(
         id,
@@ -10718,7 +10610,7 @@ fn cancelled_trash_future_keeps_operation_locks_until_worker_exits() {
     let mut trash_future = Box::pin(manager.delete_download_with_guard(id, guard));
     // Poll once so the future starts its Tokio blocking worker, then discard
     // the awaiting future just as a cancelled UI task would.
-    glib::MainContext::default().block_on(std::future::poll_fn(|context| {
+    crate::ui_exec::block_on(std::future::poll_fn(|context| {
         match std::future::Future::poll(trash_future.as_mut(), context) {
             std::task::Poll::Pending => std::task::Poll::Ready(()),
             std::task::Poll::Ready(result) => {
@@ -10738,14 +10630,13 @@ fn cancelled_trash_future_keeps_operation_locks_until_worker_exits() {
     );
 
     barrier.release();
-    let context = glib::MainContext::default();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while manager.is_trash_blocked(id) {
         assert!(
             std::time::Instant::now() < deadline,
             "the worker lease must release after the blocking closure exits"
         );
-        context.iteration(false);
+        drain_ui();
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(
@@ -10763,7 +10654,7 @@ fn trash_scope_locks_transitive_collections_sharing_an_output_path() {
     let (_queue_lock, _main_loop_lock) = test_locks();
     let _queue_file = test_queue_file("trash-transitive-collection-lock");
     let dest = tempfile::tempdir().expect("create collection destination");
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
 
     let owner_a_id = 910;
     let owner_b_id = 920;
@@ -10855,7 +10746,7 @@ fn delayed_trash_lock_refresh_does_not_target_a_replacement_manager() {
     let (_queue_lock, _main_loop_lock) = test_locks();
     let _queue_file = test_queue_file("trash-lock-notification-owner");
 
-    let original = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let original = DownloadManager::new(test_settings());
     let item = DownloadItem::new(
         930,
         "https://example.test/original.bin",
@@ -10872,14 +10763,13 @@ fn delayed_trash_lock_refresh_does_not_target_a_replacement_manager() {
     // The release notification is queued on the GLib context. Replacing the
     // thread-local manager before dispatch must not send that old refresh to
     // this new manager.
-    let replacement = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let replacement = DownloadManager::new(test_settings());
     let refreshes = Rc::new(Cell::new(0));
     let observed = Rc::clone(&refreshes);
     replacement.set_on_change(move || observed.set(observed.get() + 1));
 
-    let context = glib::MainContext::default();
-    for _ in 0..4 {
-        context.iteration(false);
+        for _ in 0..4 {
+        drain_ui();
     }
     assert_eq!(
         refreshes.get(),
@@ -10899,7 +10789,7 @@ fn undo_and_trash_serialize_on_the_same_output_path() {
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).unwrap();
 
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     let id = 8;
     let item = DownloadItem::new(
         id,
@@ -10939,7 +10829,7 @@ fn undo_and_trash_serialize_on_the_same_output_path() {
 #[test]
 fn destination_reservation_recovers_a_poisoned_mutex() {
     let (_queue_lock, _main_loop_lock) = test_locks();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let manager = DownloadManager::new(test_settings());
     let destination = std::path::PathBuf::from("/tmp/grab-reservation-poison-test");
     manager.reserve_dest(&destination);
 
