@@ -149,14 +149,14 @@ impl DownloadManager {
         if !self.stop_engine(id, crate::video::StopIntent::Finish) {
             return;
         }
-        if let Some(item) = self.find(id) {
-            if matches!(
+        if let Some(item) = self.find(id)
+            && matches!(
                 item.status(),
                 DownloadStatus::Downloading | DownloadStatus::Paused
-            ) {
-                item.set_status(DownloadStatus::Queued);
-                item.set_detail(item.status().label());
-            }
+            )
+        {
+            item.set_status(DownloadStatus::Queued);
+            item.set_detail(item.status().label());
         }
     }
 

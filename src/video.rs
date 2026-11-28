@@ -63,7 +63,9 @@ pub use crate::video_tools::{
     install_deno, install_ytdlp, latest_deno_tag, latest_ytdlp_tag, resolve_libraries,
 };
 /// Facade: probe identity lives in [`video_types`](crate::video_types) now.
-pub use crate::video_types::{ProbeResult, VideoInfo, VideoOutcome};
+pub use crate::video_types::{ProbeResult, VideoOutcome};
+#[cfg(test)]
+pub use crate::video_types::{VideoInfo, is_video_page, preview_fresh};
 
 #[cfg(test)]
 pub(crate) mod test_support {

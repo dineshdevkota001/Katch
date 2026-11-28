@@ -355,9 +355,9 @@ pub(crate) fn supports(raw_url: &str) -> bool {
 
 #[cfg(test)]
 pub(crate) use crate::manifest_plan::preferred_choice_index;
-pub(crate) use crate::manifest_types::{ManifestLookup, NativeManifest};
 #[cfg(test)]
-pub(crate) use crate::manifest_types::{ManifestAudioChoice, ManifestChoice};
+pub(crate) use crate::manifest_types::ManifestChoice;
+pub(crate) use crate::manifest_types::{ManifestLookup, NativeManifest};
 
 /// Preview a candidate HLS/DASH manifest anonymously, or with a live extension
 /// handoff jar when one is staged for the URL.

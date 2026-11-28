@@ -169,17 +169,14 @@ fn system_proxy() -> Option<ResolvedProxy> {
             })
         }
         (Some(http), Some(https)) => {
-            let mut proxies = Vec::new();
-            proxies.push(
+            let proxies = vec![
                 reqwest::Proxy::http(http)
                     .ok()?
                     .no_proxy(reqwest::NoProxy::from_string(&no_proxy_env)),
-            );
-            proxies.push(
                 reqwest::Proxy::https(https)
                     .ok()?
                     .no_proxy(reqwest::NoProxy::from_string(&no_proxy_env)),
-            );
+            ];
             Some(ResolvedProxy {
                 proxies,
                 cli_url: https.to_string(),
@@ -195,9 +192,7 @@ fn system_proxy() -> Option<ResolvedProxy> {
             })
         }
         (None, Some(https)) => {
-            let proxy = reqwest::Proxy::https(https)
-                .ok()?
-                .no_proxy(no_proxy);
+            let proxy = reqwest::Proxy::https(https).ok()?.no_proxy(no_proxy);
             Some(ResolvedProxy {
                 proxies: vec![proxy],
                 cli_url: https.to_string(),
@@ -1655,10 +1650,8 @@ mod tests {
     }
 
     fn proxy_test_settings() -> crate::settings::AppSettings {
-        let path = std::env::temp_dir().join(format!(
-            "katch-proxy-settings-{}.json",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("katch-proxy-settings-{}.json", std::process::id()));
         // SAFETY: cargo test runs this crate with --test-threads=1.
         unsafe { std::env::set_var("KATCH_SETTINGS_FILE", &path) };
         crate::settings::AppSettings::new()

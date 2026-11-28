@@ -44,7 +44,10 @@ pub(crate) fn default_name_for(
 }
 
 /// Apply a scheduled timestamp to a freshly enqueued item.
-pub(crate) fn apply_scheduled_at(item: &crate::download_row::DownloadItem, scheduled_at: Option<i64>) {
+pub(crate) fn apply_scheduled_at(
+    item: &crate::download_row::DownloadItem,
+    scheduled_at: Option<i64>,
+) {
     if let Some(ts) = scheduled_at {
         let now = crate::ui_exec::unix_now();
         if ts > now {
@@ -193,7 +196,11 @@ pub(crate) enum FailureFeedback {
     None,
 }
 
-pub(crate) fn failure_feedback(first: bool, window_active: bool, dialog_open: bool) -> FailureFeedback {
+pub(crate) fn failure_feedback(
+    first: bool,
+    window_active: bool,
+    dialog_open: bool,
+) -> FailureFeedback {
     if !window_active {
         FailureFeedback::None
     } else if first && !dialog_open {
@@ -207,17 +214,16 @@ pub(crate) fn failure_feedback(first: bool, window_active: bool, dialog_open: bo
 pub(crate) fn launch_path(path: &std::path::Path, reveal: bool) {
     let path = path.to_path_buf();
     std::thread::spawn(move || {
-        if reveal {
-            if std::process::Command::new("xdg-open")
+        if reveal
+            && std::process::Command::new("xdg-open")
                 .arg(path.parent().unwrap_or(path.as_path()))
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn()
                 .is_ok()
-            {
-                return;
-            }
+        {
+            return;
         }
         let _ = std::process::Command::new("xdg-open")
             .arg(&path)

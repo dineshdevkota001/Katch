@@ -331,7 +331,7 @@ impl AppSettings {
         self.notify(key::AUTO_ADD_DOWNLOADS);
     }
     pub fn max_concurrent(&self) -> i32 {
-        self.0.borrow().data.max_concurrent.max(1).min(10)
+        self.0.borrow().data.max_concurrent.clamp(1, 10)
     }
     pub fn set_max_concurrent(&self, value: i32) {
         self.0.borrow_mut().data.max_concurrent = value.clamp(1, 10);
@@ -339,7 +339,7 @@ impl AppSettings {
         self.notify(key::MAX_CONCURRENT);
     }
     pub fn connections(&self) -> i32 {
-        self.0.borrow().data.connections.max(1).min(16)
+        self.0.borrow().data.connections.clamp(1, 16)
     }
     pub fn set_connections(&self, value: i32) {
         self.0.borrow_mut().data.connections = value.clamp(1, 16);

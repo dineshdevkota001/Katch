@@ -57,9 +57,9 @@ pub fn trash_path(path: &std::path::Path) -> Result<(), String> {
         dest = files.join(format!("{}-{n}", name.to_string_lossy()));
         n += 1;
     }
-    std::fs::rename(path, &dest).or_else(|_| {
-        std::fs::copy(path, &dest).and_then(|_| std::fs::remove_file(path))
-    }).map_err(|error| error.to_string())?;
+    std::fs::rename(path, &dest)
+        .or_else(|_| std::fs::copy(path, &dest).and_then(|_| std::fs::remove_file(path)))
+        .map_err(|error| error.to_string())?;
     Ok(())
 }
 

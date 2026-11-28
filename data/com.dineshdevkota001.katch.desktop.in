@@ -9,5 +9,5 @@ Categories=Network;FileTransfer;Qt;KDE;
 Keywords=download;wget;manager;video;
 StartupNotify=true
 DBusActivatable=true
-MimeType=text/uri-list;x-scheme-handler/katch;
+MimeType=text/uri-list;x-scheme-handler/grab;x-scheme-handler/katch;
 SingleMainWindow=true

@@ -153,10 +153,7 @@ fn playlist_count_label_zero_uses_plural() {
 #[test]
 fn row_media_live_wins_over_everything() {
     // A live audio-only page is still a live capture first.
-    assert_eq!(
-        row_media(true, true, true, false, "f.mp4"),
-        RowMedia::Live
-    );
+    assert_eq!(row_media(true, true, true, false, "f.mp4"), RowMedia::Live);
 }
 
 #[test]

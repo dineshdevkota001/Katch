@@ -1,9 +1,9 @@
+use crate::download_store::ItemStore;
 use crate::file_names::{
     dedupe_filename, filename_from_url, fmt_bytes, name_stem, rename_noreplace,
     restrict_filename_ascii, sane_filename, shorten_filename,
 };
 use crate::runtime::{lock_recover, tokio_rt};
-use crate::download_store::ItemStore;
 use crate::ui_exec::UiJoinHandle;
 use gettextrs::gettext;
 use std::cell::{Cell, RefCell};
@@ -141,6 +141,7 @@ use crate::download_fetch::truncate_to_prefix;
 pub use crate::download_intake::normalize_url;
 /// Facade: network options + proxy/client plumbing lives in
 /// [`download_net`](crate::download_net); re-exports keep `crate::download::X` working.
+#[cfg(test)]
 pub use crate::download_net::DownloadOptions;
 /// Facade: segmented-piece math lives in [`download_pieces`](crate::download_pieces)
 /// now (no re-exports: the engine consumes it here, tests import it directly).
@@ -2977,20 +2978,20 @@ impl DownloadManager {
         if !self.stop_engine(id, crate::video::StopIntent::Finish) {
             return;
         }
-        if let Some(item) = self.find(id) {
-            if item.status() == DownloadStatus::Downloading {
-                if item.is_gallery() {
-                    self.finish_gallery_file_rows(id, DownloadStatus::Paused);
-                }
-                if item.is_collection_owner() {
-                    self.finish_video_playlist_file_rows(id, DownloadStatus::Paused);
-                }
-                item.set_status(DownloadStatus::Paused);
-                item.set_detail(
-                    gettext("Paused • {pct}%")
-                        .replace("{pct}", &((item.progress() * 100.0) as u64).to_string()),
-                );
+        if let Some(item) = self.find(id)
+            && item.status() == DownloadStatus::Downloading
+        {
+            if item.is_gallery() {
+                self.finish_gallery_file_rows(id, DownloadStatus::Paused);
             }
+            if item.is_collection_owner() {
+                self.finish_video_playlist_file_rows(id, DownloadStatus::Paused);
+            }
+            item.set_status(DownloadStatus::Paused);
+            item.set_detail(
+                gettext("Paused • {pct}%")
+                    .replace("{pct}", &((item.progress() * 100.0) as u64).to_string()),
+            );
         }
         // Persist only completed segments. PieceDone is emitted after the writer
         // syncs the attempt, so pieces from an interrupted attempt remain unmarked

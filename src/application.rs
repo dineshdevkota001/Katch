@@ -51,24 +51,40 @@ fn appstream_release_version(version: &str) -> String {
         .replace("-rc.", "~rc.")
 }
 
+/// Custom schemes used by the browser-extension handoff. `grab://` is the
+/// published Grab extension; `katch://` is the Katch alias. Both are treated
+/// the same.
+const HANDOFF_SCHEMES: [&str; 2] = ["grab", "katch"];
+
+fn is_handoff_scheme(scheme: &str) -> bool {
+    HANDOFF_SCHEMES.contains(&scheme)
+}
+
+fn is_handoff_uri(raw: &str) -> bool {
+    raw.parse::<url::Url>()
+        .ok()
+        .is_some_and(|uri| is_handoff_scheme(uri.scheme()))
+}
+
 /// Restore the original URL from a browser-extension handoff.
 ///
-/// The extension sends `katch://<scheme>/<url-without-scheme>` (the `http://`
-/// or `https://` prefix is carried as the first path segment because the
-/// custom scheme replaces it); the desktop entry registers Katch as the
-/// `x-scheme-handler/katch` handler. Older extension versions sent
-/// `katch://<url-without-scheme>` with no scheme marker — those default to
-/// https, the previous behavior. Anything that is not a `katch:` URI is
-/// returned unchanged.
+/// The extension sends `<handoff>://<scheme>/<url-without-scheme>` (the
+/// `http://` or `https://` prefix is carried as the first path segment
+/// because the custom scheme replaces it). The desktop entry registers
+/// Katch for both `x-scheme-handler/grab` and `x-scheme-handler/katch`.
+/// Older extension versions sent `<handoff>://<url-without-scheme>` with
+/// no scheme marker — those default to https. Anything that is not a
+/// `grab:` or `katch:` URI is returned unchanged.
 fn normalize_katch_uri(raw: &str) -> String {
     let Some(u) = raw
         .parse::<url::Url>()
         .ok()
-        .filter(|u| u.scheme() == "katch")
+        .filter(|u| is_handoff_scheme(u.scheme()))
     else {
         return raw.to_string();
     };
-    let Some(rest) = u.as_str().strip_prefix("katch://") else {
+    let prefix = format!("{}://", u.scheme());
+    let Some(rest) = u.as_str().strip_prefix(&prefix) else {
         return raw.to_string();
     };
     let (scheme, rest) = match rest.split_once('/') {
@@ -107,7 +123,7 @@ fn handoff_should_confirm(
 }
 
 #[derive(Clone, Default)]
-struct HandoffExtras {
+pub(crate) struct HandoffExtras {
     referer: Option<String>,
     captions: Vec<crate::extension_server::Caption>,
 }
@@ -177,7 +193,7 @@ fn handle_open_uris(state: &AppState, uris: Vec<String>) {
         dispatch_handoff(
             state,
             uri,
-            raw.starts_with("katch:"),
+            is_handoff_uri(&raw),
             None,
             None,
             None,
@@ -234,16 +250,16 @@ fn dispatch_handoff(
             return;
         }
         crate::ui_exec::spawn_local(async move {
-            let routed = match enqueue_direct_handoff(&manager, &uri, extras.referer.as_deref()).await
-            {
-                Ok(()) => Routed::Queued,
-                Err(e) => {
-                    with_state(|s| {
-                        s.toast.replace(Some(e));
-                    });
-                    Routed::Failed
-                }
-            };
+            let routed =
+                match enqueue_direct_handoff(&manager, &uri, extras.referer.as_deref()).await {
+                    Ok(()) => Routed::Queued,
+                    Err(e) => {
+                        with_state(|s| {
+                            s.toast.replace(Some(e));
+                        });
+                        Routed::Failed
+                    }
+                };
             answer_handoff(decision, routed.into());
         });
         return;
@@ -334,10 +350,9 @@ pub(crate) fn start() -> Rc<AppState> {
     manager.restore_queue();
     manager.start_scheduler();
 
-    let (ext_tx, mut ext_rx) =
-        tokio::sync::mpsc::channel::<crate::extension_server::Handoff>(
-            crate::extension_server::QUEUE_DEPTH,
-        );
+    let (ext_tx, mut ext_rx) = tokio::sync::mpsc::channel::<crate::extension_server::Handoff>(
+        crate::extension_server::QUEUE_DEPTH,
+    );
     crate::runtime::tokio_rt().spawn(async move {
         if let Err(error) = cookie_sweep.await {
             tracing::warn!(%error, "cookie staging startup sweep task failed");
@@ -433,9 +448,7 @@ pub(crate) fn start() -> Rc<AppState> {
 pub(crate) fn open_arguments(args: impl IntoIterator<Item = String>) {
     let uris: Vec<String> = args
         .into_iter()
-        .filter(|arg| {
-            arg.contains("://") || std::path::Path::new(arg).exists()
-        })
+        .filter(|arg| arg.contains("://") || std::path::Path::new(arg).exists())
         .collect();
     if uris.is_empty() {
         return;
@@ -467,7 +480,7 @@ pub(crate) fn request_quit() {
 mod tests {
     use super::{
         Routed, appstream_release_version, dispatch_open_files_or_defer, enqueue_direct_handoff,
-        grab_handoff_needs_confirm, handoff_should_confirm, normalize_katch_uri,
+        grab_handoff_needs_confirm, handoff_should_confirm, is_handoff_uri, normalize_katch_uri,
         take_pending_open_files,
     };
     use crate::download::DownloadManager;
@@ -607,26 +620,35 @@ mod tests {
 
     #[test]
     fn grab_uri_restores_https_scheme() {
-        assert_eq!(
-            normalize_katch_uri("katch://example.com/file.zip"),
-            "https://example.com/file.zip"
-        );
+        for prefix in ["grab", "katch"] {
+            assert_eq!(
+                normalize_katch_uri(&format!("{prefix}://example.com/file.zip")),
+                "https://example.com/file.zip",
+                "prefix: {prefix}"
+            );
+        }
     }
 
     #[test]
     fn grab_uri_keeps_query_and_fragment() {
-        assert_eq!(
-            normalize_katch_uri("katch://example.com/watch?v=abc&t=42#frag"),
-            "https://example.com/watch?v=abc&t=42#frag"
-        );
+        for prefix in ["grab", "katch"] {
+            assert_eq!(
+                normalize_katch_uri(&format!("{prefix}://example.com/watch?v=abc&t=42#frag")),
+                "https://example.com/watch?v=abc&t=42#frag",
+                "prefix: {prefix}"
+            );
+        }
     }
 
     #[test]
     fn grab_uri_keeps_port_and_path() {
-        assert_eq!(
-            normalize_katch_uri("katch://example.com:8080/a/b?x=1"),
-            "https://example.com:8080/a/b?x=1"
-        );
+        for prefix in ["grab", "katch"] {
+            assert_eq!(
+                normalize_katch_uri(&format!("{prefix}://example.com:8080/a/b?x=1")),
+                "https://example.com:8080/a/b?x=1",
+                "prefix: {prefix}"
+            );
+        }
     }
 
     #[test]
@@ -644,30 +666,51 @@ mod tests {
 
     #[test]
     fn bare_grab_scheme_never_panics() {
-        let out = normalize_katch_uri("katch://");
-        assert!(out.parse::<url::Url>().is_err());
+        for prefix in ["grab", "katch"] {
+            let out = normalize_katch_uri(&format!("{prefix}://"));
+            assert!(
+                out.parse::<url::Url>().is_err(),
+                "prefix: {prefix}, out: {out}"
+            );
+        }
     }
 
     #[test]
     fn grab_uri_preserves_http_scheme() {
-        assert_eq!(
-            normalize_katch_uri("katch://http/example.com/file.zip"),
-            "http://example.com/file.zip"
-        );
+        for prefix in ["grab", "katch"] {
+            assert_eq!(
+                normalize_katch_uri(&format!("{prefix}://http/example.com/file.zip")),
+                "http://example.com/file.zip",
+                "prefix: {prefix}"
+            );
+        }
     }
 
     #[test]
     fn grab_uri_preserves_https_scheme() {
-        assert_eq!(
-            normalize_katch_uri("katch://https/example.com/file.zip"),
-            "https://example.com/file.zip"
-        );
+        for prefix in ["grab", "katch"] {
+            assert_eq!(
+                normalize_katch_uri(&format!("{prefix}://https/example.com/file.zip")),
+                "https://example.com/file.zip",
+                "prefix: {prefix}"
+            );
+        }
     }
 
     #[test]
     fn grab_uri_unicode_prefix_never_panics() {
-        let out = normalize_katch_uri("katch://xxxxxx\u{e9}yyy");
-        assert_eq!(out, "https://xxxxxx%C3%A9yyy");
+        for prefix in ["grab", "katch"] {
+            let out = normalize_katch_uri(&format!("{prefix}://xxxxxx\u{e9}yyy"));
+            assert_eq!(out, "https://xxxxxx%C3%A9yyy", "prefix: {prefix}");
+        }
+    }
+
+    #[test]
+    fn grab_and_katch_schemes_are_both_handoff_uris() {
+        assert!(is_handoff_uri("grab://example.com/file.zip"));
+        assert!(is_handoff_uri("katch://example.com/file.zip"));
+        assert!(is_handoff_uri("GRAB://example.com/file.zip"));
+        assert!(!is_handoff_uri("https://example.com/file.zip"));
     }
 
     #[test]

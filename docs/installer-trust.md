@@ -7,10 +7,10 @@ Linux ZIP archive; Grab extracts only the expected executable after checking
 the archive digest and enforcing compressed and uncompressed size limits.
 Gallery-dl's digest is read from the release's `SHA256SUMS` attachment.
 
-Grab does not download or update FFmpeg. Flatpak resolves `ffmpeg` and
-`ffprobe` from `/app/bin` or the GNOME runtime (`/usr/bin`). Other builds
+Katch does not download or update FFmpeg. Flatpak resolves `ffmpeg` and
+`ffprobe` from `/app/bin` or the KDE runtime (`/usr/bin`). Other builds
 resolve an existing toolchain from system `PATH`. Legacy FFmpeg copies in
-Grab's private tool directory are ignored.
+the private tool directory are ignored.
 
 ## Digest source
 

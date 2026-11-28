@@ -501,12 +501,14 @@ impl DownloadManager {
                                         "—".to_string()
                                     };
                                     item.set_detail(
-                                        gettext("{pct}% ({amounts}) • {speed} • About {eta} left{up}")
-                                            .replace("{pct}", &((frac * 100.0) as u64).to_string())
-                                            .replace("{amounts}", &format_amounts(downloaded, t))
-                                            .replace("{speed}", &speed)
-                                            .replace("{eta}", &eta)
-                                            .replace("{up}", &up_suffix),
+                                        gettext(
+                                            "{pct}% ({amounts}) • {speed} • About {eta} left{up}",
+                                        )
+                                        .replace("{pct}", &((frac * 100.0) as u64).to_string())
+                                        .replace("{amounts}", &format_amounts(downloaded, t))
+                                        .replace("{speed}", &speed)
+                                        .replace("{eta}", &eta)
+                                        .replace("{up}", &up_suffix),
                                     );
                                 }
                             }
@@ -579,19 +581,20 @@ impl DownloadManager {
                                             let after_move_hook =
                                                 this.final_name_after_move_hook.borrow_mut().take();
                                             drop(this);
-                                            let worker_result = crate::ui_exec::spawn_blocking(move || {
-                                                let adopted = Self::adopt_final_name_candidates(
-                                                    &worker_old_path,
-                                                    &worker_dir,
-                                                    &candidates,
-                                                );
-                                                #[cfg(test)]
-                                                if let Some(hook) = after_move_hook {
-                                                    hook();
-                                                }
-                                                adopted
-                                            })
-                                            .await;
+                                            let worker_result =
+                                                crate::ui_exec::spawn_blocking(move || {
+                                                    let adopted = Self::adopt_final_name_candidates(
+                                                        &worker_old_path,
+                                                        &worker_dir,
+                                                        &candidates,
+                                                    );
+                                                    #[cfg(test)]
+                                                    if let Some(hook) = after_move_hook {
+                                                        hook();
+                                                    }
+                                                    adopted
+                                                })
+                                                .await;
                                             let adopted = worker_result;
                                             let Some(this) = weak.upgrade() else {
                                                 // The manager is gone. Restore the original path
@@ -600,13 +603,14 @@ impl DownloadManager {
                                                     let moved_path = std::path::Path::new(&dir)
                                                         .join(&final_name);
                                                     let rollback_old_path = old_path.clone();
-                                                    let rollback = crate::ui_exec::spawn_blocking(move || {
-                                                        rename_noreplace(
-                                                            &moved_path,
-                                                            &rollback_old_path,
-                                                        )
-                                                    })
-                                                    .await;
+                                                    let rollback =
+                                                        crate::ui_exec::spawn_blocking(move || {
+                                                            rename_noreplace(
+                                                                &moved_path,
+                                                                &rollback_old_path,
+                                                            )
+                                                        })
+                                                        .await;
                                                     if !matches!(rollback, Ok(())) {
                                                         item.set_filename(final_name);
                                                     }
@@ -631,13 +635,14 @@ impl DownloadManager {
                                                     let rollback_moved_path = moved_path.clone();
                                                     let rollback_old_path = old_path.clone();
                                                     drop(this);
-                                                    let rollback = crate::ui_exec::spawn_blocking(move || {
-                                                        rename_noreplace(
-                                                            &rollback_moved_path,
-                                                            &rollback_old_path,
-                                                        )
-                                                    })
-                                                    .await;
+                                                    let rollback =
+                                                        crate::ui_exec::spawn_blocking(move || {
+                                                            rename_noreplace(
+                                                                &rollback_moved_path,
+                                                                &rollback_old_path,
+                                                            )
+                                                        })
+                                                        .await;
                                                     if !matches!(rollback, Ok(()))
                                                         && update_detached_path
                                                     {

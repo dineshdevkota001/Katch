@@ -266,8 +266,8 @@ impl QueueModel {
         let Some(item) = self.item_at(row) else {
             return QString::default();
         };
-        let live = crate::application::with_state(|s| s.manager.is_live_video(item.id()))
-            .unwrap_or(false);
+        let live =
+            crate::application::with_state(|s| s.manager.is_live_video(item.id())).unwrap_or(false);
         let page = crate::application::with_state(|s| s.manager.video_source(item.id()).is_some())
             .unwrap_or(false);
         q(ui_logic::row_media(live, false, page, item.is_gallery(), &item.filename()).icon_name())
@@ -497,7 +497,9 @@ impl AddController {
             file_rows: Vec::new(),
         };
         let result = crate::application::with_state_rc(|s| {
-            crate::ui_exec::block_on(async move { s.manager.enqueue_gallery_async_batched(&job).await })
+            crate::ui_exec::block_on(
+                async move { s.manager.enqueue_gallery_async_batched(&job).await },
+            )
         });
         match result {
             Some(Ok(_)) => {
@@ -519,7 +521,7 @@ impl AddController {
         self.rust()
             .format_labels
             .get(index as usize)
-            .map(|label| q(label))
+            .map(q)
             .unwrap_or_default()
     }
     fn select_format(mut self: Pin<&mut Self>, index: i32) {
@@ -592,16 +594,17 @@ async fn lookup_url(raw: String) -> Result<LookupResult, String> {
     .await;
     let crate::inline_gallery::DualProbeOutcome::Complete { gallery, ytdlp } = outcome;
     let ytdlp_video = crate::inline_gallery::ytdlp_found_video(&ytdlp);
-    if let Some(items) = gallery.ok().flatten() {
-        if !items.is_empty() && !ytdlp_video {
-            return Ok(LookupResult {
-                kind: "gallery".to_string(),
-                title: url.clone(),
-                status: gettext("Gallery"),
-                formats: Vec::new(),
-                gallery_count: items.len(),
-            });
-        }
+    if let Some(items) = gallery.ok().flatten()
+        && !items.is_empty()
+        && !ytdlp_video
+    {
+        return Ok(LookupResult {
+            kind: "gallery".to_string(),
+            title: url.clone(),
+            status: gettext("Gallery"),
+            formats: Vec::new(),
+            gallery_count: items.len(),
+        });
     }
     match ytdlp {
         Ok((probe, _)) => Ok(video_lookup(probe)),
@@ -754,7 +757,9 @@ impl SettingsStore {
         crate::application::with_state(|s| match key.as_str() {
             "proxy-mode" => crate::download_net::proxy_mode_index(&s.settings.proxy_mode()) as i32,
             "proxy-type" => crate::download_net::proxy_type_index(&s.settings.proxy_type()) as i32,
-            "video-quality" => crate::media_types::quality_index(&s.settings.video_quality()) as i32,
+            "video-quality" => {
+                crate::media_types::quality_index(&s.settings.video_quality()) as i32
+            }
             "video-codec-priority" => {
                 crate::video_prefs::codec_priority_index(&s.settings.video_codec_priority()) as i32
             }
@@ -767,7 +772,9 @@ impl SettingsStore {
             "impersonate-browser" => {
                 crate::video_prefs::impersonate_index(&s.settings.impersonate_browser()) as i32
             }
-            "remux-video" => crate::video_prefs::remux_video_index(&s.settings.remux_video()) as i32,
+            "remux-video" => {
+                crate::video_prefs::remux_video_index(&s.settings.remux_video()) as i32
+            }
             _ => 0,
         })
         .unwrap_or(0)
@@ -794,9 +801,9 @@ impl SettingsStore {
             "cookies-browser" => s
                 .settings
                 .set_cookies_browser(crate::video_prefs::cookies_browser_value(index).to_string()),
-            "impersonate-browser" => s.settings.set_impersonate_browser(
-                crate::video_prefs::impersonate_value(index).to_string(),
-            ),
+            "impersonate-browser" => s
+                .settings
+                .set_impersonate_browser(crate::video_prefs::impersonate_value(index).to_string()),
             "remux-video" => s
                 .settings
                 .set_remux_video(crate::video_prefs::remux_video_value(index).to_string()),

@@ -78,10 +78,7 @@ fn is_combining_mark(c: char) -> bool {
 }
 
 fn nfkd_ascii_fold(source: &str) -> String {
-    source
-        .chars()
-        .filter(|c| !is_combining_mark(*c))
-        .collect()
+    source.chars().filter(|c| !is_combining_mark(*c)).collect()
 }
 
 /// Fold one filename part (stem or extension) to ASCII.

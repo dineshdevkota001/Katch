@@ -41,4 +41,4 @@ These lists are maintained by the upstream projects and can change over time. A 
 
 [Browse the latest releases](https://github.com/Linuxuser67/Grab/releases)
 
-Send browser downloads straight to Katch with the [browser extension](https://github.com/Linuxuser67/Grab-browser-extension). The `katch://` pairing path is an ABI break from the previous `grab://` handler.
+Send browser downloads straight to Katch with the [Grab browser extension](https://github.com/Linuxuser67/Grab-browser-extension). Both `grab://` and `katch://` handoff URIs are accepted.

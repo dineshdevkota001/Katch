@@ -91,7 +91,7 @@ struct FinalNameAfterMoveBarrier {
 
 impl FinalNameAfterMoveBarrier {
     fn wait_until_entered(&self) {
-                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             match self.entered.try_recv() {
                 Ok(()) => return,
@@ -167,7 +167,7 @@ fn start_finished_name_pump(
 
 /// Wait for the asynchronous spawn preparation to hand a queued row to its engine.
 fn wait_for_started(manager: &DownloadManager, id: u64, timeout: Duration) -> bool {
-        let deadline = std::time::Instant::now() + timeout;
+    let deadline = std::time::Instant::now() + timeout;
     while !manager.started.borrow().contains(&id)
         && manager
             .find(id)
@@ -187,7 +187,7 @@ fn wait_for_status(
     expected: DownloadStatus,
     timeout: Duration,
 ) -> bool {
-        let deadline = std::time::Instant::now() + timeout;
+    let deadline = std::time::Instant::now() + timeout;
     while !manager
         .find(id)
         .is_some_and(|item| item.status() == expected)
@@ -203,7 +203,7 @@ fn wait_for_status(
 
 /// Wait for async destination preparation to settle, including its local-task cleanup.
 fn wait_for_preparation(manager: &DownloadManager, id: u64, timeout: Duration) -> bool {
-        let deadline = std::time::Instant::now() + timeout;
+    let deadline = std::time::Instant::now() + timeout;
     while (manager.preparing.borrow().contains(&id)
         || manager.preparation_handles.borrow().contains_key(&id))
         && std::time::Instant::now() < deadline
@@ -243,8 +243,7 @@ fn stored_row(url: &str, dest_dir: &str, filename: &str, status: DownloadStatus)
 #[test]
 fn gallery_worker_exit_without_result_fails_current_owner_and_releases_slot() {
     let _locks = test_locks();
-    let manager = DownloadManager::new(crate::settings::AppSettings::new(),
-    );
+    let manager = DownloadManager::new(crate::settings::AppSettings::new());
     // Keep this test isolated from the persistent queue file.
     manager.restore_state.set(super::RestoreState::Pending);
 
@@ -280,8 +279,7 @@ fn gallery_worker_exit_without_result_fails_current_owner_and_releases_slot() {
 #[test]
 fn stale_or_draining_gallery_worker_exit_does_not_mutate_the_owner() {
     let _locks = test_locks();
-    let manager = DownloadManager::new(crate::settings::AppSettings::new(),
-    );
+    let manager = DownloadManager::new(crate::settings::AppSettings::new());
     manager.restore_state.set(super::RestoreState::Pending);
 
     let item = DownloadItem::new(
@@ -340,11 +338,7 @@ fn playlist_group_metadata_restores_with_each_child() {
 
     assert_eq!(manager.store().n_items(), 2);
     for index in 0..manager.store().n_items() {
-        let item = manager
-            .store()
-            .item(index)
-            
-            .unwrap();
+        let item = manager.store().item(index).unwrap();
         assert_eq!(item.group(), expected_group.clone());
         assert_eq!(item.status(), DownloadStatus::Paused);
     }
@@ -366,7 +360,7 @@ fn test_queue_file(tag: &str) -> std::path::PathBuf {
 /// Drain the engine slot then quiesce so no woken tail trips a later test's
 /// thread guard. Caller must hold MAIN_LOOP_LOCK (via test_locks).
 fn drain_engine(manager: &DownloadManager, id: u64) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     // Wait for both the engine AND the pump: the pump is a `spawn_future_local` task, and if it's still pending when the test ends, the next test (on another thread) will trip glib's thread guard when reaping it.
     // Also wait for finished-row sizings: `set_finished_detail` spawns one
     // per completion, and it outlives the engine that triggered it.
@@ -399,7 +393,7 @@ fn drain_engine(manager: &DownloadManager, id: u64) {
 /// Wait for cancel_all's path reservations to clear, proving its blocking
 /// cleanup workers and their main-context continuations have completed.
 fn drain_cancel_cleanups(manager: &DownloadManager) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while manager
         .items()
         .any(|item| manager.dest_reserved(&item.file_path()))
@@ -430,7 +424,7 @@ fn quiesce() {
 /// not a fixed delay — waits exactly for the in-flight GIO blocking tasks.
 /// Caller must hold MAIN_LOOP_LOCK (via test_locks).
 fn drain_sizing(manager: &DownloadManager) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     while manager.sizing_inflight.get() > 0 {
         if std::time::Instant::now() > deadline {
             panic!("timed out draining finished-row sizing tasks");
@@ -1647,23 +1641,23 @@ fn enqueue_video_spawns_and_fails_without_tools() {
         .to_string_lossy()
         .into_owned();
     let item = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
-            "https://www.youtube.com/watch?v=gXtp6C-3JKo",
-            Some(&dest),
-            Some("My Video.mp4"),
-            crate::media_types::VideoChoices {
-                quality: "1080p".to_string(),
-                audio_only: false,
-                video_format_id: None,
-                is_live: false,
-                playlist_item_id: None,
-            },
-            None,
-        ))
-        .map(|(item, guard)| {
-            drop(guard);
-            item
-        })
-        .expect("video enqueue");
+        "https://www.youtube.com/watch?v=gXtp6C-3JKo",
+        Some(&dest),
+        Some("My Video.mp4"),
+        crate::media_types::VideoChoices {
+            quality: "1080p".to_string(),
+            audio_only: false,
+            video_format_id: None,
+            is_live: false,
+            playlist_item_id: None,
+        },
+        None,
+    ))
+    .map(|(item, guard)| {
+        drop(guard);
+        item
+    })
+    .expect("video enqueue");
     let id = item.id();
     // The worker runs and fails fast on the missing tools (no network).
     drain_engine(&manager, id);
@@ -1702,23 +1696,23 @@ fn enqueue_video_restrict_filenames_folds_name() {
     std::fs::create_dir_all(&dest).unwrap();
     let dest = dest.to_string_lossy().into_owned();
     let item = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
-            "https://www.youtube.com/watch?v=gXtp6C-3JKo",
-            Some(&dest),
-            Some("Café & Croissants.mp4"),
-            crate::media_types::VideoChoices {
-                quality: "1080p".to_string(),
-                audio_only: false,
-                video_format_id: None,
-                is_live: false,
-                playlist_item_id: None,
-            },
-            None,
-        ))
-        .map(|(item, guard)| {
-            drop(guard);
-            item
-        })
-        .expect("video enqueue");
+        "https://www.youtube.com/watch?v=gXtp6C-3JKo",
+        Some(&dest),
+        Some("Café & Croissants.mp4"),
+        crate::media_types::VideoChoices {
+            quality: "1080p".to_string(),
+            audio_only: false,
+            video_format_id: None,
+            is_live: false,
+            playlist_item_id: None,
+        },
+        None,
+    ))
+    .map(|(item, guard)| {
+        drop(guard);
+        item
+    })
+    .expect("video enqueue");
     assert_eq!(item.filename(), "Cafe_Croissants.mp4");
     let id = item.id();
     drain_engine(&manager, id);
@@ -1904,23 +1898,23 @@ fn video_source_survives_restore_and_retry() {
         let settings = test_settings();
         let manager = DownloadManager::new(settings);
         let item = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
-                "https://vimeo.com/123456",
-                Some(&dest),
-                Some("Clip.mp4"),
-                crate::media_types::VideoChoices {
-                    quality: "720p".to_string(),
-                    audio_only: false,
-                    video_format_id: None,
-                    is_live: false,
-                    playlist_item_id: None,
-                },
-                None,
-            ))
-            .map(|(item, guard)| {
-                drop(guard);
-                item
-            })
-            .expect("video enqueue");
+            "https://vimeo.com/123456",
+            Some(&dest),
+            Some("Clip.mp4"),
+            crate::media_types::VideoChoices {
+                quality: "720p".to_string(),
+                audio_only: false,
+                video_format_id: None,
+                is_live: false,
+                playlist_item_id: None,
+            },
+            None,
+        ))
+        .map(|(item, guard)| {
+            drop(guard);
+            item
+        })
+        .expect("video enqueue");
         // Persisted with the Page marker (not silently dropped).
         let text = std::fs::read_to_string(&qf).unwrap();
         assert!(text.contains("\"video_source\""));
@@ -2004,8 +1998,7 @@ fn native_manifest_source_survives_queue_restore() {
         id
     };
 
-    let restored_manager =
-        DownloadManager::new(test_settings());
+    let restored_manager = DownloadManager::new(test_settings());
     restored_manager.restore_queue();
     let restored = restored_manager.find(id).expect("manifest row restored");
     assert_eq!(restored.status(), DownloadStatus::Paused);
@@ -2316,11 +2309,7 @@ fn mismatched_video_source_dropped_on_restore() {
     // Paused stays parked: no spawn, no network.
     manager.restore_queue();
     assert_eq!(manager.store().n_items(), 1);
-    let item = manager
-        .store()
-        .item(0)
-        
-        .unwrap();
+    let item = manager.store().item(0).unwrap();
     assert_eq!(manager.video_source(item.id()), None);
     let _ = std::fs::remove_file(&qf);
 }
@@ -2372,11 +2361,7 @@ fn done_video_keeps_page_source_on_restore() {
     // Done rows rebuild through insert_history: no spawn, no network.
     manager.restore_queue();
     assert_eq!(manager.store().n_items(), 1);
-    let item = manager
-        .store()
-        .item(0)
-        
-        .unwrap();
+    let item = manager.store().item(0).unwrap();
     assert_eq!(item.status(), DownloadStatus::Done);
     let stored = manager
         .video_source(item.id())
@@ -2401,23 +2386,23 @@ fn unremove_restores_video_source() {
         .to_string_lossy()
         .into_owned();
     let item = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
-            "https://vimeo.com/123456",
-            Some(&dest),
-            Some("Clip.mp4"),
-            crate::media_types::VideoChoices {
-                quality: "720p".to_string(),
-                audio_only: false,
-                video_format_id: None,
-                is_live: false,
-                playlist_item_id: None,
-            },
-            None,
-        ))
-        .map(|(item, guard)| {
-            drop(guard);
-            item
-        })
-        .expect("video enqueue");
+        "https://vimeo.com/123456",
+        Some(&dest),
+        Some("Clip.mp4"),
+        crate::media_types::VideoChoices {
+            quality: "720p".to_string(),
+            audio_only: false,
+            video_format_id: None,
+            is_live: false,
+            playlist_item_id: None,
+        },
+        None,
+    ))
+    .map(|(item, guard)| {
+        drop(guard);
+        item
+    })
+    .expect("video enqueue");
     let id = item.id();
     drain_engine(&manager, id);
     assert_eq!(item.status(), DownloadStatus::Failed);
@@ -2466,23 +2451,23 @@ fn queue_file_never_carries_cookies() {
     settings.set_string("cookies-browser", "firefox").unwrap();
     let manager = DownloadManager::new(settings);
     let item = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
-            "https://vimeo.com/123456",
-            Some("/tmp/dl"),
-            Some("Clip.mp4"),
-            crate::media_types::VideoChoices {
-                quality: "1080p".to_string(),
-                audio_only: false,
-                video_format_id: None,
-                is_live: false,
-                playlist_item_id: None,
-            },
-            None,
-        ))
-        .map(|(item, guard)| {
-            drop(guard);
-            item
-        })
-        .expect("video enqueue");
+        "https://vimeo.com/123456",
+        Some("/tmp/dl"),
+        Some("Clip.mp4"),
+        crate::media_types::VideoChoices {
+            quality: "1080p".to_string(),
+            audio_only: false,
+            video_format_id: None,
+            is_live: false,
+            playlist_item_id: None,
+        },
+        None,
+    ))
+    .map(|(item, guard)| {
+        drop(guard);
+        item
+    })
+    .expect("video enqueue");
     // Drain the worker here so no woken pump tail trips another test's thread guard.
     drain_engine(&manager, item.id());
     // The worker stages dest-side before failing on the missing tools.
@@ -2639,10 +2624,18 @@ fn magnet_links() {
     );
     // Tracker params contain `://`: must not reach the http scheme branch as a valid URL.
     let tracked = "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3&tr=http://tracker.example.com:80/announce";
-    assert!(normalize_url(tracked).unwrap_err().contains("Unsupported scheme"));
+    assert!(
+        normalize_url(tracked)
+            .unwrap_err()
+            .contains("Unsupported scheme")
+    );
     // Pasted BOM must not defeat the magnet classifier.
     let bom = format!("\u{feff}{good}");
-    assert!(normalize_url(&bom).unwrap_err().contains("Unsupported scheme"));
+    assert!(
+        normalize_url(&bom)
+            .unwrap_err()
+            .contains("Unsupported scheme")
+    );
     let bad_scheme = normalize_url("magnet://xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3");
     assert!(bad_scheme.unwrap_err().contains("Unsupported scheme"));
 }
@@ -2735,10 +2728,7 @@ fn delete_download_removes_file_and_row() {
     item.set_status(DownloadStatus::Done);
     manager.store().append(&item);
 
-    assert!(
-        crate::ui_exec::block_on(manager.delete_download_async(7))
-            .is_ok()
-    );
+    assert!(crate::ui_exec::block_on(manager.delete_download_async(7)).is_ok());
     quiesce();
     assert!(!file.exists());
     assert_eq!(manager.store().n_items(), 0);
@@ -2754,10 +2744,7 @@ fn delete_download_removes_file_and_row() {
     );
     item2.set_status(DownloadStatus::Done);
     manager.store().append(&item2);
-    assert!(
-        crate::ui_exec::block_on(manager.delete_download_async(8))
-            .is_ok()
-    );
+    assert!(crate::ui_exec::block_on(manager.delete_download_async(8)).is_ok());
     quiesce();
     assert_eq!(manager.store().n_items(), 0);
     let _ = std::fs::remove_dir_all(&dir);
@@ -2890,23 +2877,23 @@ fn enqueue_video_keeps_name_when_file_exists() {
     std::fs::write(dest.join("clip.mp4"), b"someone else").unwrap();
     let dest_s = dest.to_string_lossy().into_owned();
     let item = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
-            "https://www.youtube.com/watch?v=gXtp6C-3JKo",
-            Some(&dest_s),
-            Some("clip.mp4"),
-            crate::media_types::VideoChoices {
-                quality: "1080p".to_string(),
-                audio_only: false,
-                video_format_id: None,
-                is_live: false,
-                playlist_item_id: None,
-            },
-            None,
-        ))
-        .map(|(item, guard)| {
-            drop(guard);
-            item
-        })
-        .expect("video enqueue");
+        "https://www.youtube.com/watch?v=gXtp6C-3JKo",
+        Some(&dest_s),
+        Some("clip.mp4"),
+        crate::media_types::VideoChoices {
+            quality: "1080p".to_string(),
+            audio_only: false,
+            video_format_id: None,
+            is_live: false,
+            playlist_item_id: None,
+        },
+        None,
+    ))
+    .map(|(item, guard)| {
+        drop(guard);
+        item
+    })
+    .expect("video enqueue");
     assert_eq!(item.filename(), "clip.mp4");
     assert_eq!(
         std::fs::read(dest.join("clip.mp4")).unwrap(),
@@ -3195,23 +3182,23 @@ fn expand_playlist_rows_use_titled_subfolder() {
     std::fs::create_dir_all(&dest).unwrap();
     let dest_s = dest.to_string_lossy().into_owned();
     let parent = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
-            "https://www.youtube.com/playlist?list=PLx",
-            Some(&dest_s),
-            Some("parent.mp4"),
-            crate::media_types::VideoChoices {
-                quality: "1080p".to_string(),
-                audio_only: false,
-                video_format_id: None,
-                is_live: false,
-                playlist_item_id: None,
-            },
-            None,
-        ))
-        .map(|(item, guard)| {
-            drop(guard);
-            item
-        })
-        .expect("parent enqueue");
+        "https://www.youtube.com/playlist?list=PLx",
+        Some(&dest_s),
+        Some("parent.mp4"),
+        crate::media_types::VideoChoices {
+            quality: "1080p".to_string(),
+            audio_only: false,
+            video_format_id: None,
+            is_live: false,
+            playlist_item_id: None,
+        },
+        None,
+    ))
+    .map(|(item, guard)| {
+        drop(guard);
+        item
+    })
+    .expect("parent enqueue");
     // Stage a Page source so the expansion reads quality/audio_only.
     manager.video_sources.borrow_mut().insert(
         parent.id(),
@@ -4310,7 +4297,7 @@ fn stale_pump_future_ignores_respawned_row() {
     // Let the aborted engine die and the hanging one settle, then pump:
     // the stale future's tail runs here and must stay silent.
     std::thread::sleep(std::time::Duration::from_millis(500));
-        for _ in 0..20 {
+    for _ in 0..20 {
         drain_ui();
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -4625,11 +4612,7 @@ fn killed_segmented_resume_starts_over() {
         if manager.store().n_items() != 1 {
             abort(&server, "queue did not restore");
         }
-        let item = manager
-            .store()
-            .item(0)
-            
-            .unwrap();
+        let item = manager.store().item(0).unwrap();
         let mut waited = 0;
         while item.status() != DownloadStatus::Done && waited < 600 {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -4715,8 +4698,7 @@ fn shutdown_restart_resumes_segmented() {
             abort(&server, "bitmap was not persisted");
         }
         // Fresh manager on the same queue file must resume segmented, not restart.
-        let manager2 =
-            DownloadManager::new(settings.clone());
+        let manager2 = DownloadManager::new(settings.clone());
         manager2.restore_queue();
         if manager2.store().n_items() != 1 {
             abort(&server, "queue did not restore");
@@ -4729,11 +4711,7 @@ fn shutdown_restart_resumes_segmented() {
         if !mid2 {
             abort(&server, "restored manager has no segmented resume state");
         }
-        let item2 = manager2
-            .store()
-            .item(0)
-            
-            .unwrap();
+        let item2 = manager2.store().item(0).unwrap();
         let mut waited = 0;
         while item2.status() != DownloadStatus::Done && waited < 600 {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -5340,7 +5318,7 @@ fn restart_with_smaller_file_keeps_partial() {
         .unwrap_or_else(|e| abort(&server, &e));
     let id = item.id();
     // Drain both asynchronous destination preparation and the engine/pump on this thread.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while (manager.running.borrow().contains_key(&id)
         || manager.preparing.borrow().contains(&id)
         || manager.preparation_handles.borrow().contains_key(&id))
@@ -5414,7 +5392,6 @@ fn piece_bitmap_prefers_segment_then_bytes() {
         manager.piece_bitmap(7),
         manager.segment_state.borrow().get(&7).unwrap().done
     );
-
 }
 
 #[test]
@@ -5649,7 +5626,7 @@ fn terminal_manifest_failure_preserves_owned_staging_for_retry() {
     .expect("pump receiver should still be open");
     drop(tx);
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
         drain_ui();
         std::thread::sleep(Duration::from_millis(1));
@@ -5686,7 +5663,7 @@ fn live_detected_registers_a_downloading_row_for_stop_preservation() {
     tx.send(crate::engine_msg::EngineMsg::LiveDetected)
         .expect("pump receiver should still be open");
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !manager.live_rows.borrow().contains(&id) && std::time::Instant::now() < deadline {
         drain_ui();
         std::thread::sleep(Duration::from_millis(1));
@@ -6654,11 +6631,7 @@ fn restore_keeps_finished_rows_for_same_url() {
     restored.restore_queue();
     assert_eq!(restored.store().n_items(), 2);
     for (index, expected_name) in ["old.iso", "new.iso"].into_iter().enumerate() {
-        let item = restored
-            .store()
-            .item(index as u32)
-            
-            .unwrap();
+        let item = restored.store().item(index as u32).unwrap();
         assert_eq!(item.filename(), expected_name);
         assert_eq!(item.status(), DownloadStatus::Done);
     }
@@ -6688,7 +6661,7 @@ fn finishing_download_keeps_previous_row_for_same_url() {
     tx.send(crate::engine_msg::EngineMsg::Finished { size: 10 })
         .expect("send finished event");
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while manager.pump_handles.borrow().contains_key(&current.id())
         && std::time::Instant::now() < deadline
     {
@@ -6723,23 +6696,23 @@ fn enqueue_video_reserves_part_namespaced_stems() {
     std::fs::write(dest.join("Clip.video.mp4"), b"foreign").unwrap();
     let dest_s = dest.to_string_lossy().into_owned();
     let item = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
-            "https://www.youtube.com/watch?v=gXtp6C-3JKo",
-            Some(&dest_s),
-            Some("Clip.mp4"),
-            crate::media_types::VideoChoices {
-                quality: "1080p".to_string(),
-                audio_only: false,
-                video_format_id: None,
-                is_live: false,
-                playlist_item_id: None,
-            },
-            None,
-        ))
-        .map(|(item, guard)| {
-            drop(guard);
-            item
-        })
-        .expect("video enqueue");
+        "https://www.youtube.com/watch?v=gXtp6C-3JKo",
+        Some(&dest_s),
+        Some("Clip.mp4"),
+        crate::media_types::VideoChoices {
+            quality: "1080p".to_string(),
+            audio_only: false,
+            video_format_id: None,
+            is_live: false,
+            playlist_item_id: None,
+        },
+        None,
+    ))
+    .map(|(item, guard)| {
+        drop(guard);
+        item
+    })
+    .expect("video enqueue");
     assert_eq!(item.filename(), "Clip (1).mp4");
     // The foreign file is untouched and the fresh stem is unreserved.
     assert_eq!(
@@ -6806,15 +6779,9 @@ fn delete_download_trashes_video_sidecars() {
     ] {
         std::fs::write(dir.join(n), b"x").unwrap();
     }
-    assert!(
-        crate::ui_exec::block_on(manager.delete_download_async(11))
-            .is_ok()
-    );
+    assert!(crate::ui_exec::block_on(manager.delete_download_async(11)).is_ok());
     quiesce();
-    assert!(
-        crate::ui_exec::block_on(manager.delete_download_async(12))
-            .is_ok()
-    );
+    assert!(crate::ui_exec::block_on(manager.delete_download_async(12)).is_ok());
     quiesce();
     // Video + its sidecars trashed; plain row's same-named srt stays.
     for n in ["Clip.mp4", "Clip.en.srt", "Clip.fr.srt", "Other.mp4"] {
@@ -6845,23 +6812,23 @@ fn enqueue_video_reserves_subtitle_sidecar_stems() {
     std::fs::write(dest.join("Clip.en.srt"), b"foreign").unwrap();
     let dest_s = dest.to_string_lossy().into_owned();
     let item = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
-            "https://www.youtube.com/watch?v=gXtp6C-3JKo",
-            Some(&dest_s),
-            Some("Clip.mp4"),
-            crate::media_types::VideoChoices {
-                quality: "1080p".to_string(),
-                audio_only: false,
-                video_format_id: None,
-                is_live: false,
-                playlist_item_id: None,
-            },
-            None,
-        ))
-        .map(|(item, guard)| {
-            drop(guard);
-            item
-        })
-        .expect("video enqueue");
+        "https://www.youtube.com/watch?v=gXtp6C-3JKo",
+        Some(&dest_s),
+        Some("Clip.mp4"),
+        crate::media_types::VideoChoices {
+            quality: "1080p".to_string(),
+            audio_only: false,
+            video_format_id: None,
+            is_live: false,
+            playlist_item_id: None,
+        },
+        None,
+    ))
+    .map(|(item, guard)| {
+        drop(guard);
+        item
+    })
+    .expect("video enqueue");
     assert_eq!(item.filename(), "Clip (1).mp4");
     assert_eq!(std::fs::read(dest.join("Clip.en.srt")).unwrap(), b"foreign");
     drain_engine(&manager, item.id());
@@ -6885,27 +6852,27 @@ fn enqueue_video_accepts_unlisted_url() {
         playlist_item_id: None,
     };
     let item = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
-            "https://example.com/f.iso",
-            Some("/tmp/dl"),
-            None,
-            choices.clone(),
-            None,
-        ))
-        .map(|(item, guard)| {
-            drop(guard);
-            item
-        })
-        .expect("probed intake");
+        "https://example.com/f.iso",
+        Some("/tmp/dl"),
+        None,
+        choices.clone(),
+        None,
+    ))
+    .map(|(item, guard)| {
+        drop(guard);
+        item
+    })
+    .expect("probed intake");
     assert_eq!(item.filename(), "f.iso");
     assert!(
         crate::ui_exec::block_on(manager.enqueue_video_async_batched(
-                "not a url",
-                Some("/tmp/dl"),
-                None,
-                choices,
-                None
-            ))
-            .is_err()
+            "not a url",
+            Some("/tmp/dl"),
+            None,
+            choices,
+            None
+        ))
+        .is_err()
     );
     // Drain the spawned worker (fails fast without tools) so no woken
     // pump tail trips the next test's thread guard.
@@ -7245,23 +7212,23 @@ fn a_reserved_destination_forces_video_intake_to_dedupe() {
     let dest_s = dest.to_string_lossy().into_owned();
     manager.reserve_dest(&dest.join("Clip.mp4"));
     let item = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
-            "https://www.youtube.com/watch?v=gXtp6C-3JKo",
-            Some(&dest_s),
-            Some("Clip.mp4"),
-            crate::media_types::VideoChoices {
-                quality: "1080p".to_string(),
-                audio_only: false,
-                video_format_id: None,
-                is_live: false,
-                playlist_item_id: None,
-            },
-            None,
-        ))
-        .map(|(item, guard)| {
-            drop(guard);
-            item
-        })
-        .expect("video enqueue");
+        "https://www.youtube.com/watch?v=gXtp6C-3JKo",
+        Some(&dest_s),
+        Some("Clip.mp4"),
+        crate::media_types::VideoChoices {
+            quality: "1080p".to_string(),
+            audio_only: false,
+            video_format_id: None,
+            is_live: false,
+            playlist_item_id: None,
+        },
+        None,
+    ))
+    .map(|(item, guard)| {
+        drop(guard);
+        item
+    })
+    .expect("video enqueue");
     assert_eq!(
         item.filename(),
         "Clip (1).mp4",
@@ -7315,23 +7282,23 @@ fn a_reserved_stem_forces_video_intake_to_dedupe() {
     let dest_s = dest.to_string_lossy().into_owned();
     manager.reserve_dest(&dest.join("Clip.mp4"));
     let item = crate::ui_exec::block_on(manager.enqueue_video_async_batched(
-            "https://www.youtube.com/watch?v=gXtp6C-3JKo",
-            Some(&dest_s),
-            Some("Clip.m4a"),
-            crate::media_types::VideoChoices {
-                quality: "1080p".to_string(),
-                audio_only: false,
-                video_format_id: None,
-                is_live: false,
-                playlist_item_id: None,
-            },
-            None,
-        ))
-        .map(|(item, guard)| {
-            drop(guard);
-            item
-        })
-        .expect("video enqueue");
+        "https://www.youtube.com/watch?v=gXtp6C-3JKo",
+        Some(&dest_s),
+        Some("Clip.m4a"),
+        crate::media_types::VideoChoices {
+            quality: "1080p".to_string(),
+            audio_only: false,
+            video_format_id: None,
+            is_live: false,
+            playlist_item_id: None,
+        },
+        None,
+    ))
+    .map(|(item, guard)| {
+        drop(guard);
+        item
+    })
+    .expect("video enqueue");
     assert_eq!(
         item.filename(),
         "Clip (1).m4a",
@@ -7935,9 +7902,7 @@ fn check_scheduled_queues_due_items() {
     let item = schedule_test_item(&m, future);
     assert_eq!(item.status(), DownloadStatus::Scheduled);
     // Simulate the scheduled time arriving.
-    item.set_scheduled_at(
-        crate::ui_exec::unix_now() - 10,
-    );
+    item.set_scheduled_at(crate::ui_exec::unix_now() - 10);
     m.check_scheduled();
     // Due items leave Scheduled; with a free slot start_next picks them up immediately.
     assert!(matches!(
@@ -8210,7 +8175,7 @@ fn scheduler_fires_and_rearms_for_the_next_scheduled_row() {
     manager.start_scheduler();
     assert!(manager.scheduler_source.borrow().is_some());
 
-        let first_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let first_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     while first.status() == DownloadStatus::Scheduled && std::time::Instant::now() < first_deadline
     {
         drain_ui();
@@ -9073,8 +9038,7 @@ fn enqueue_gallery_resolves_dest_and_id() {
         let mut job = gallery_job_fixture();
         job.dest_dir = std::path::PathBuf::from(dest);
         job.item_id = 0; // placeholder
-        let item = crate::ui_exec::block_on(m.enqueue_gallery_async(&job))
-            .expect("enqueue");
+        let item = crate::ui_exec::block_on(m.enqueue_gallery_async(&job)).expect("enqueue");
         // Destination resolved to an absolute path.
         assert!(std::path::Path::new(&item.dest_dir()).is_absolute());
         assert!(!item.dest_dir().is_empty());
@@ -9153,8 +9117,7 @@ fn gallery_remove_discards_handoff_cookies() {
     crate::extension_server::store_handoff_cookies(&job.page_url, path, None);
     assert!(crate::extension_server::live_handoff_identity(&job.page_url).is_some());
     // Enqueue the gallery, then remove it.
-    let item = crate::ui_exec::block_on(m.enqueue_gallery_async(&job))
-        .expect("enqueue");
+    let item = crate::ui_exec::block_on(m.enqueue_gallery_async(&job)).expect("enqueue");
     let id = item.id();
     // Drain the spawned task to avoid tripping the glib thread guard.
     drain_engine(&m, id);
@@ -9277,8 +9240,7 @@ fn gallery_enqueue_uses_unique_dir_when_title_collides() {
     let mut job = gallery_job_fixture();
     job.dest_dir = tmp.clone();
     job.title = "Test Gallery".to_string();
-    let item = crate::ui_exec::block_on(m.enqueue_gallery_async(&job))
-        .expect("enqueue");
+    let item = crate::ui_exec::block_on(m.enqueue_gallery_async(&job)).expect("enqueue");
     // Must NOT use the pre-existing directory.
     assert_ne!(item.filename(), "Test Gallery");
     assert!(item.filename().starts_with("Test Gallery-"));
@@ -9291,8 +9253,7 @@ fn gallery_enqueue_uses_unique_dir_when_title_collides() {
     assert!(preexisting.join("unrelated.txt").exists());
     // A second gallery with the same title (neither downloaded yet, so no
     // dir on disk) must get a *different* unique name — in-memory collision.
-    let item2 = crate::ui_exec::block_on(m.enqueue_gallery_async(&job))
-        .expect("enqueue second");
+    let item2 = crate::ui_exec::block_on(m.enqueue_gallery_async(&job)).expect("enqueue second");
     assert_ne!(item2.filename(), item.filename());
     assert_ne!(item2.filename(), "Test Gallery");
     // Drain both spawned engines so no woken tail trips a later test's
@@ -9489,10 +9450,7 @@ fn delete_download_legacy_gallery_row_keeps_unrelated_folder() {
         .borrow_mut()
         .insert(7, test_gallery_job(dir.clone()));
 
-    assert!(
-        crate::ui_exec::block_on(manager.delete_download_async(7))
-            .is_ok()
-    );
+    assert!(crate::ui_exec::block_on(manager.delete_download_async(7)).is_ok());
     quiesce();
     assert_eq!(manager.store().n_items(), 0);
     // The unrelated folder and its content survive.
@@ -9515,10 +9473,7 @@ fn delete_download_gallery_row_without_job_keeps_folder() {
     manager.store().append(&test_gallery_item(7, &dir, "title"));
     // No job record at all: nothing is provably ours.
 
-    assert!(
-        crate::ui_exec::block_on(manager.delete_download_async(7))
-            .is_ok()
-    );
+    assert!(crate::ui_exec::block_on(manager.delete_download_async(7)).is_ok());
     quiesce();
     assert_eq!(manager.store().n_items(), 0);
     assert!(folder.join("keep.txt").exists());
@@ -9543,10 +9498,7 @@ fn delete_download_new_gallery_row_trashes_subfolder() {
         .borrow_mut()
         .insert(7, test_gallery_job(sub.clone()));
 
-    assert!(
-        crate::ui_exec::block_on(manager.delete_download_async(7))
-            .is_ok()
-    );
+    assert!(crate::ui_exec::block_on(manager.delete_download_async(7)).is_ok());
     quiesce();
     assert_eq!(manager.store().n_items(), 0);
     assert!(!sub.exists());
@@ -9578,10 +9530,7 @@ fn delete_download_after_gallery_rename_trashes_renamed_folder() {
 
     assert!(manager.rename_download(7, "renamed").is_ok());
     assert!(dir.join("renamed").is_dir());
-    assert!(
-        crate::ui_exec::block_on(manager.delete_download_async(7))
-            .is_ok()
-    );
+    assert!(crate::ui_exec::block_on(manager.delete_download_async(7)).is_ok());
     quiesce();
     assert_eq!(manager.store().n_items(), 0);
     // The renamed folder — the one Grab owns — must be trashed.
@@ -9653,7 +9602,7 @@ fn start_next_counts_preparing_rows_against_the_cap() {
     assert_eq!(manager.preparing.borrow().len(), 2);
     manager.cancel_all();
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while !manager.preparing.borrow().is_empty() && std::time::Instant::now() < deadline {
         drain_ui();
         std::thread::sleep(Duration::from_millis(1));
@@ -9729,7 +9678,7 @@ fn pause_during_finished_name_rename_restores_the_original_path() {
     manager.pause(id);
     barrier.release();
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
         drain_ui();
         std::thread::sleep(Duration::from_millis(1));
@@ -9797,7 +9746,7 @@ fn remove_during_finished_name_rename_waits_for_final_path_cleanup() {
     );
 
     barrier.release();
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
         drain_ui();
         // start_next prunes completed finalizers, so absence from the
@@ -10449,7 +10398,7 @@ struct TrashWorkerBarrier {
 
 impl TrashWorkerBarrier {
     fn wait_until_entered(&self) {
-                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             match self.entered.try_recv() {
                 Ok(()) => return,
@@ -10539,14 +10488,15 @@ fn trash_rejects_remove_clear_finished_and_undo_until_the_worker_finishes() {
     let clear_finished_count = manager.clear_finished();
     let undo_snapshots = manager.finished_snapshots();
     let row_still_present = manager.find(id).is_some();
-    let single_undo_rejected = crate::ui_exec::block_on(manager.unremove_async(undo_snapshot.clone()))
-        .is_err();
-    let bulk_undo_rejected = crate::ui_exec::block_on(manager.unremove_many_async(vec![undo_snapshot]))
-        .is_err();
+    let single_undo_rejected =
+        crate::ui_exec::block_on(manager.unremove_async(undo_snapshot.clone())).is_err();
+    let bulk_undo_rejected =
+        crate::ui_exec::block_on(manager.unremove_many_async(vec![undo_snapshot])).is_err();
     let row_count_during_trash = manager.store().n_items();
 
     barrier.release();
-    let result = crate::ui_exec::block_on(async { done_rx.await.expect("Trash task reports its result") });
+    let result =
+        crate::ui_exec::block_on(async { done_rx.await.expect("Trash task reports its result") });
 
     assert!(result.is_ok());
     assert!(row_blocked);
@@ -10610,14 +10560,14 @@ fn cancelled_trash_future_keeps_operation_locks_until_worker_exits() {
     let mut trash_future = Box::pin(manager.delete_download_with_guard(id, guard));
     // Poll once so the future starts its Tokio blocking worker, then discard
     // the awaiting future just as a cancelled UI task would.
-    crate::ui_exec::block_on(std::future::poll_fn(|context| {
-        match std::future::Future::poll(trash_future.as_mut(), context) {
+    crate::ui_exec::block_on(std::future::poll_fn(
+        |context| match std::future::Future::poll(trash_future.as_mut(), context) {
             std::task::Poll::Pending => std::task::Poll::Ready(()),
             std::task::Poll::Ready(result) => {
                 panic!("Trash worker finished before the test barrier: {result:?}");
             }
-        }
-    }));
+        },
+    ));
     barrier.wait_until_entered();
     drop(trash_future);
     assert!(
@@ -10630,7 +10580,7 @@ fn cancelled_trash_future_keeps_operation_locks_until_worker_exits() {
     );
 
     barrier.release();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while manager.is_trash_blocked(id) {
         assert!(
             std::time::Instant::now() < deadline,
@@ -10768,7 +10718,7 @@ fn delayed_trash_lock_refresh_does_not_target_a_replacement_manager() {
     let observed = Rc::clone(&refreshes);
     replacement.set_on_change(move || observed.set(observed.get() + 1));
 
-        for _ in 0..4 {
+    for _ in 0..4 {
         drain_ui();
     }
     assert_eq!(

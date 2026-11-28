@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 mod application;
 mod attempt_gate;
 mod backend_debug;
@@ -21,6 +23,15 @@ mod engine_msg;
 mod event_nonce;
 mod extension_server;
 mod file_names;
+mod gallery_argv;
+mod gallery_card;
+#[cfg(test)]
+mod gallery_integration_tests;
+mod gallery_probe;
+mod gallery_progress;
+mod gallery_runner;
+mod gallery_tools;
+mod inline_gallery;
 mod install_help;
 mod install_progress;
 mod live_capture_state;
@@ -45,16 +56,6 @@ mod subprocess_proxy;
 mod ui_exec;
 mod ui_logic;
 mod update_cache;
-mod xdg;
-mod gallery_argv;
-mod gallery_card;
-mod inline_gallery;
-#[cfg(test)]
-mod gallery_integration_tests;
-mod gallery_probe;
-mod gallery_progress;
-mod gallery_runner;
-mod gallery_tools;
 mod video;
 mod video_argv;
 mod video_cache;
@@ -72,6 +73,7 @@ mod video_types;
 mod window;
 #[cfg(test)]
 mod window_tests;
+mod xdg;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QUrl};
 

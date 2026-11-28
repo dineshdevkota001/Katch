@@ -321,7 +321,10 @@ async fn drain_progress<R: tokio::io::AsyncRead + Unpin>(
 /// Parse one aria2c console readout line into downloaded/total bytes.
 pub(crate) fn parse_aria2_progress(line: &str) -> Option<(u64, Option<u64>)> {
     let start = line.find('[')?;
-    let body = line.get(start + 1..)?.strip_suffix(']').unwrap_or(&line[start + 1..]);
+    let body = line
+        .get(start + 1..)?
+        .strip_suffix(']')
+        .unwrap_or(&line[start + 1..]);
     let mut downloaded = None;
     let mut total = None;
     for token in body.split_whitespace() {
@@ -362,7 +365,9 @@ fn parse_size_token(token: &str) -> Option<u64> {
     if token.is_empty() {
         return None;
     }
-    let (num, mult) = if let Some(rest) = token.strip_suffix("GiB").or_else(|| token.strip_suffix("G"))
+    let (num, mult) = if let Some(rest) = token
+        .strip_suffix("GiB")
+        .or_else(|| token.strip_suffix("G"))
     {
         (rest, 1024u64 * 1024 * 1024)
     } else if let Some(rest) = token

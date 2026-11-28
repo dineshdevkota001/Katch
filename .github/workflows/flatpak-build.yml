@@ -40,7 +40,7 @@ jobs:
           TAG: ${{ inputs.release-tag }}
         run: ./build-aux/check-release-consistency.py --tag "$TAG"
 
-      # The GNOME SDK/Platform are immutable per runtime version and
+      # The KDE SDK/Platform are immutable per runtime version and
       # would otherwise re-download (~1 min + GBs) on every pristine
       # build. Only this layer is cached; the build itself stays
       # --force-clean. `flatpak install` below stays as-is: on a cache

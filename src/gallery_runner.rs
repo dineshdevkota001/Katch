@@ -225,7 +225,9 @@ pub async fn run_gallery_download_with_proxy(
     // interpolated into the shell script or subject to shell expansion.
     let mut cmd = Command::new("/bin/sh");
     crate::video_spawn::prepend_user_lib_to_path(&mut cmd);
-    cmd.arg("-c").arg("exec \"$@\" 2>&1").arg("katch-gallery-dl");
+    cmd.arg("-c")
+        .arg("exec \"$@\" 2>&1")
+        .arg("katch-gallery-dl");
     cmd.args(&argv);
     crate::video_spawn::apply_configured_proxy_env(&mut cmd, proxy);
     crate::video_spawn::apply_guarded_proxy_env(&mut cmd, guarded_proxy.as_deref());
