@@ -1,4 +1,4 @@
-//! Intake normalization: URL length cap + routing (magnets/.torrent to torrent engine, rest to http(s)).
+//! Intake normalization: URL length cap + routing (http/https only).
 
 use gettextrs::gettext;
 
@@ -10,25 +10,14 @@ pub const MAX_URL_LEN: usize = 2048;
 /// # Errors
 /// Returns a display-ready message when the input is not a usable URL.
 pub fn normalize_url(input: &str) -> Result<String, String> {
-    // Strip pasted BOM (trim leaves U+FEFF), else magnets misroute to the scheme branch.
+    // Strip pasted BOM (trim leaves U+FEFF) so a leading mark cannot defeat the scheme branch.
     let trimmed = input.trim().trim_start_matches('\u{feff}');
-    if crate::torrent::is_magnet(trimmed) {
-        // Magnets skip URL parsing and the HTTP cap (parsed locally, never sent); still capped against abuse.
-        const MAX_MAGNET_LEN: usize = 16384;
-        if trimmed.len() > MAX_MAGNET_LEN {
-            return Err(gettext("Magnet link is too long (max {n} characters)")
-                .replace("{n}", &MAX_MAGNET_LEN.to_string()));
-        }
-        // Validated here so the row stores the trimmed link.
-        return crate::torrent::parse_magnet(trimmed)
-            .map(|_| trimmed.to_string())
-            .map_err(|error| error.to_string());
-    }
-    if crate::torrent::is_torrent_url(trimmed) {
-        // .torrent pseudo-URLs skip parsing/cap like magnets; missing archive means stale entry.
-        return crate::torrent::archive_path_for_url(trimmed)
-            .map(|_| trimmed.to_string())
-            .ok_or_else(|| gettext("Torrent file is missing from the archive"));
+    // `magnet:?…` has no `://`, so the scheme branch below would miss it.
+    if trimmed
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("magnet:"))
+    {
+        return Err(gettext("Unsupported scheme: {s} (use http/https)").replace("{s}", "magnet"));
     }
     if trimmed.len() > MAX_URL_LEN {
         return Err(gettext("URL is too long (max {n} characters)")

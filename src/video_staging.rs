@@ -19,15 +19,15 @@ use std::path::{Component, Path, PathBuf};
 /// yt-dlp parts stage beside the destination; native HLS/DASH segments use the
 /// persistent XDG state directory so large streams never depend on tmpfs.
 pub fn staging_root() -> PathBuf {
-    std::env::temp_dir().join("grab-video")
+    std::env::temp_dir().join("katch-video")
 }
 
 /// Root for persistent per-item bookkeeping (resume manifests). This is
 /// application state, not user content: it survives restarts but is not a
-/// download. Debug-only `GRAB_STATE_DIR` seam: tests can point it at a scratch
+/// download. Debug-only `KATCH_STATE_DIR` seam: tests can point it at a scratch
 /// dir; release builds always use the real location.
 fn state_root() -> PathBuf {
-    if let Some(dir) = debug_dir_override("GRAB_STATE_DIR") {
+    if let Some(dir) = debug_dir_override("KATCH_STATE_DIR") {
         return dir;
     }
     #[cfg(test)]
@@ -38,7 +38,7 @@ fn state_root() -> PathBuf {
     {
         xdg_dir("XDG_STATE_HOME")
             .unwrap_or_else(|| glib::home_dir().join(".local/state"))
-            .join("grab")
+            .join("katch")
     }
 }
 
@@ -46,7 +46,7 @@ fn state_root() -> PathBuf {
 /// Ephemeral under `$XDG_RUNTIME_DIR`; when the session provides none, the
 /// state root keeps it private and the startup sweep reclaims it.
 fn runtime_root() -> PathBuf {
-    if let Some(dir) = debug_dir_override("GRAB_RUNTIME_DIR") {
+    if let Some(dir) = debug_dir_override("KATCH_RUNTIME_DIR") {
         return dir;
     }
     #[cfg(test)]
@@ -56,7 +56,7 @@ fn runtime_root() -> PathBuf {
     #[cfg(not(test))]
     {
         match xdg_dir("XDG_RUNTIME_DIR") {
-            Some(dir) => dir.join("grab"),
+            Some(dir) => dir.join("katch"),
             None => state_root().join("run"),
         }
     }
@@ -308,7 +308,7 @@ pub(crate) fn ensure_real_staging_leaf(dir: &Path) -> Result<(), VideoError> {
 
 /// The staging root itself must be a real directory. Canonicalizing a symlinked
 /// root would make the containment check self-validating (the link target
-/// trivially starts with itself), so a planted `.grab-video` link could divert
+/// trivially starts with itself), so a planted `.katch-video` link could divert
 /// staging writes — and, worse, orphan-sweep deletions — anywhere.
 fn staging_root_is_real(root: &Path) -> bool {
     match std::fs::symlink_metadata(root) {
@@ -1424,7 +1424,7 @@ fn lexical_absolute(path: &Path) -> PathBuf {
     out
 }
 
-/// Persistent manifest location: `$XDG_STATE_HOME/grab/video/{id}-{key}.json`.
+/// Persistent manifest location: `$XDG_STATE_HOME/katch/video/{id}-{key}.json`.
 /// The key scopes it to one destination dir, so an id reused elsewhere never
 /// adopts this row's parts.
 pub(crate) fn manifest_path(dest_dir: &Path, item_id: u64) -> PathBuf {
@@ -2327,7 +2327,7 @@ mod tests {
     #[test]
     fn drop_empty_staging_root_removes_empty_root() {
         let base = unique_dir("drop-empty");
-        let root = base.join(".grab-video");
+        let root = base.join(".katch-video");
         std::fs::create_dir_all(&root).unwrap();
         drop_empty_staging_root(&root);
         assert!(!root.exists(), "empty root is dropped");
@@ -2339,7 +2339,7 @@ mod tests {
         // A sibling item still staging (e.g. another playlist item
         // mid-download) keeps the root: remove_dir only succeeds when empty.
         let base = unique_dir("drop-sibling");
-        let root = base.join(".grab-video");
+        let root = base.join(".katch-video");
         let sibling = root.join("43");
         std::fs::create_dir_all(&sibling).unwrap();
         std::fs::write(sibling.join("chunk.part"), b"in-flight").unwrap();
@@ -2356,7 +2356,7 @@ mod tests {
     fn drop_empty_staging_root_ignores_missing_root() {
         let base = unique_dir("drop-missing");
         // Never created: must be a no-op, never an error or a panic.
-        drop_empty_staging_root(&base.join(".grab-video"));
+        drop_empty_staging_root(&base.join(".katch-video"));
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -2370,7 +2370,7 @@ mod tests {
         let target = base.join("real-target");
         std::fs::create_dir_all(&target).unwrap();
         std::fs::write(target.join("precious"), b"do not touch").unwrap();
-        let link = base.join(".grab-video");
+        let link = base.join(".katch-video");
         std::os::unix::fs::symlink(&target, &link).unwrap();
         drop_empty_staging_root(&link);
         assert!(link.is_symlink(), "planted symlink root is refused");
@@ -2776,7 +2776,7 @@ mod tests {
         let path = root.join("grab/video/x.json");
         write_private(&path, b"{}").await.unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"{}");
-        for dir in [&root, &root.join("grab"), &root.join("grab/video")] {
+        for dir in [&root, &root.join("katch"), &root.join("grab/video")] {
             let mode = std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o700, "{} must be owner-only", dir.display());
         }

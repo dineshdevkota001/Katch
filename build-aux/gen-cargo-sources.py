@@ -41,10 +41,10 @@ def render() -> tuple[str, int]:
     for pkg in lock["package"]:
         source = pkg.get("source", "")
         if not source:
-            # Only the root Grab workspace package is expected to be source-less.
+            # Only the root Katch workspace package is expected to be source-less.
             # Any other source-less lock entry is a path dependency; silently
             # skipping it would produce an incomplete offline vendor directory.
-            if pkg["name"] == "grab":
+            if pkg["name"] == "katch":
                 continue
             sys.exit(
                 f"ERROR: path package {pkg['name']} {pkg['version']} has no registry source; "

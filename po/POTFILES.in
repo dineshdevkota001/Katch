@@ -17,7 +17,6 @@ src/inline_gallery.rs
 src/manifest_intake.rs
 src/manifest_plan.rs
 src/preferences.rs
-src/torrent.rs
 src/video.rs
 src/video_prefs.rs
 src/video_probe.rs
@@ -29,5 +28,5 @@ src/video_tools.rs
 src/video_argv.rs
 src/window.rs
 src/window_rows.rs
-data/io.github.linuxuser67.Grab.desktop.in
-data/io.github.linuxuser67.Grab.metainfo.xml.in
+data/com.dineshdevkota001.katch.desktop.in
+data/com.dineshdevkota001.katch.metainfo.xml.in

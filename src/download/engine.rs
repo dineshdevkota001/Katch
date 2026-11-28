@@ -89,8 +89,6 @@ impl DownloadManager {
         let id = item.id();
         let dest = item.file_path();
         let dest_dir = item.dest_dir().to_string();
-        let url = item.url().to_string();
-        let is_torrent = crate::torrent::is_torrent(&url);
         let is_video = matches!(
             self.video_source(id),
             Some(
@@ -112,7 +110,6 @@ impl DownloadManager {
             async move {
                 let worker_dest = dest.clone();
                 let worker_dir = dest_dir.clone();
-                let worker_recorded = item.output_dir().to_string();
                 let worker_segments = segments.clone();
                 let preparation = gio::spawn_blocking(move || {
                     let parent = worker_dest.parent();
@@ -133,37 +130,6 @@ impl DownloadManager {
                         }
                     }
 
-                    if is_torrent {
-                        let dir = std::path::PathBuf::from(&worker_dir);
-                        let recorded_path = std::path::PathBuf::from(&worker_recorded);
-                        let (output, output_dir) = if worker_recorded.is_empty() {
-                            (dir.clone(), None)
-                        } else {
-                            // Re-guard the recorded folder at spawn time; a symlink may have
-                            // been planted after intake. Never follow it outside the destination.
-                            let guarded =
-                                crate::torrent::guard_output_folder(&dir, recorded_path.clone());
-                            let output_dir = (guarded != recorded_path)
-                                .then(|| guarded.to_string_lossy().into_owned());
-                            if output_dir.is_none() && guarded.parent() != Some(dir.as_path()) {
-                                std::fs::create_dir_all(&guarded).map_err(|error| {
-                                    gettext("Could not create the download folder: {error}")
-                                        .replace("{error}", &error.to_string())
-                                })?;
-                            }
-                            (guarded, output_dir)
-                        };
-                        if worker_recorded.is_empty() {
-                            std::fs::create_dir_all(&dir).map_err(|error| {
-                                gettext("Could not create the download folder: {error}")
-                                    .replace("{error}", &error.to_string())
-                            })?;
-                        }
-                        return Ok(PreparedSpawn::Torrent {
-                            dest: output,
-                            output_dir,
-                        });
-                    }
                     if is_video {
                         return Ok(PreparedSpawn::Video);
                     }
@@ -290,12 +256,6 @@ impl DownloadManager {
         publish_rate_limit(&self.settings);
         let url = item.url().to_string();
         let mode = match prepared {
-            PreparedSpawn::Torrent { dest, output_dir } => {
-                if let Some(output_dir) = output_dir {
-                    item.set_output_dir(output_dir);
-                }
-                return self.spawn_torrent(item, url, dest);
-            }
             PreparedSpawn::Video => match self.video_source(item.id()) {
                 Some(crate::media_types::VideoSource::Page {
                     page_url,
@@ -507,7 +467,7 @@ impl DownloadManager {
         ))
     }
 
-    /// Drain one engine's message channel into its row. Shared by the HTTP and torrent engines.
+    /// Drain one engine's message channel into its row.
     pub(super) fn pump(
         self: &Rc<Self>,
         item: DownloadItem,
@@ -525,15 +485,9 @@ impl DownloadManager {
         let mut base: Option<(u64, Instant)> = None;
         // Set on Finished/Failed. If the channel closes first the engine died without reporting: fail the row instead of stranding it.
         let mut done = false;
-        // Phase owns the detail text while set (torrent init: metadata/peers).
+        // Phase owns the detail text while set (init: metadata/peers).
         // Progress ticks preserve it until bytes flow, then resume normal detail.
         let mut phase_owned = false;
-        // Row URL and file filter are fixed at intake: hoist both out of the per-tick path.
-        let url = item.url().to_string();
-        let sel_suffix = match crate::torrent::get_selection(&url) {
-            Some(sel) => format!(" • {} files", sel.len()),
-            None => String::new(),
-        };
         // Track the pump handle so tests can wait for pump completion: a `spawn_future_local` task reaped on another thread trips glib's thread guard.
         let handle = glib::spawn_future_local(async move {
             let mut last_playlist_progress_refresh: Option<Instant> = None;
@@ -571,7 +525,7 @@ impl DownloadManager {
                         let bps = downloaded.saturating_sub(d0) as f64
                             / Instant::now().duration_since(tb).as_secs_f64().max(0.001);
                         let speed = format!("{}/s", fmt_bytes(bps as u64));
-                        // Torrent upload counters (HTTP rows send zeros, so their labels stay unchanged).
+                        // Upload counters (HTTP rows send zeros, so their labels stay unchanged).
                         let up_suffix = if uploaded > 0 || upload_bps > 0 {
                             let ratio = total.filter(|&t| t > 0).map_or_else(String::new, |t| {
                                 format!(" · ratio {:.1}", uploaded as f64 / t as f64)
@@ -583,7 +537,6 @@ impl DownloadManager {
                         } else {
                             String::new()
                         };
-                        // Torrent rows with a file filter show the count (hoisted above: fixed for the row's lifetime).
                         match total {
                             Some(t) if t > 0 => {
                                 let frac = (downloaded as f64 / t as f64).clamp(0.0, 1.0);
@@ -595,12 +548,11 @@ impl DownloadManager {
                                         "—".to_string()
                                     };
                                     item.set_detail(
-                                        gettext("{pct}% ({amounts}) • {speed} • About {eta} left{filter}{up}")
+                                        gettext("{pct}% ({amounts}) • {speed} • About {eta} left{up}")
                                             .replace("{pct}", &((frac * 100.0) as u64).to_string())
                                             .replace("{amounts}", &format_amounts(downloaded, t))
                                             .replace("{speed}", &speed)
                                             .replace("{eta}", &eta)
-                                            .replace("{filter}", &sel_suffix)
                                             .replace("{up}", &up_suffix),
                                     );
                                 }
@@ -608,10 +560,9 @@ impl DownloadManager {
                             _ => {
                                 if !phase_owned {
                                     item.set_detail(
-                                        gettext("{done} • {speed}{filter}{up}")
+                                        gettext("{done} • {speed}{up}")
                                             .replace("{done}", &fmt_bytes(downloaded))
                                             .replace("{speed}", &speed)
-                                            .replace("{filter}", &sel_suffix)
                                             .replace("{up}", &up_suffix),
                                     );
                                 }
@@ -793,87 +744,30 @@ impl DownloadManager {
                                 done = true;
                                 break;
                             };
-                            // Torrent stats report the complete metainfo size, including files
-                            // the user deselected. Their bytes are removed below, so measure the
-                            // output only after cleanup. Other engines' size remains authoritative.
-                            let cleanup_torrent = crate::torrent::is_torrent(&url);
-                            if cleanup_torrent {
-                                item.set_detail(gettext("Finished"));
-                            } else {
-                                // The engine measured the pre-rename path; the on-disk size
-                                // refines this after final-name adoption.
-                                this.set_finished_detail(&item, size);
-                            }
-                            // Server-date stamping and torrent directory cleanup can perform filesystem
-                            // metadata reads and recursive walks; snapshot plain inputs and defer them.
+                            // The engine measured the pre-rename path; the on-disk size
+                            // refines this after final-name adoption.
+                            this.set_finished_detail(&item, size);
+                            // Server-date stamping can perform filesystem metadata writes;
+                            // snapshot plain inputs and defer them.
                             let mtime = this.server_mtime.borrow_mut().remove(&id);
                             let keep_server_date = this.settings.keep_server_date();
-                            // Snapshot the filter before dropping its row-scoped state.
-                            let cleanup_selection = cleanup_torrent
-                                .then(|| crate::torrent::get_selection(&url))
-                                .flatten();
                             let finished_path = item.file_path();
-                            let torrent_dest_dir = item.dest_dir().to_string();
-                            let torrent_output_dir = item.output_dir().to_string();
-                            let torrent_filename = item.filename().to_string();
-                            let sizing_guard = cleanup_torrent
-                                .then(|| super::SizingGuard::new(Rc::clone(&this.sizing_inflight)));
-                            let weak_manager = Rc::downgrade(&this);
-                            let weak_item = item.downgrade();
                             item.set_progress(1.0);
                             item.set_status(DownloadStatus::Done);
                             this.segment_state.borrow_mut().remove(&id);
-                            this.torrent_pieces.borrow_mut().remove(&id);
-                            if cleanup_torrent {
-                                // The intake filter is spent: keeping it would pin the index list for a done row.
-                                crate::torrent::drop_selection(&url);
-                            }
                             if this.find(id).is_some() {
                                 this.notify_finished(&item, Ok(()));
                             }
-                            if (keep_server_date && mtime.is_some()) || cleanup_torrent {
-                                let worker_url = url.clone();
+                            if keep_server_date && mtime.is_some() {
                                 glib::spawn_future_local(async move {
-                                    // Keep the in-flight count balanced when this
-                                    // fire-and-forget future completes or is cancelled.
-                                    let _sizing_guard = sizing_guard;
-                                    let measured_size = gio::spawn_blocking(move || {
-                                        if keep_server_date
-                                            && let Some(time) = mtime
+                                    let _ = gio::spawn_blocking(move || {
+                                        if let Some(time) = mtime
                                             && let Ok(file) = std::fs::File::open(&finished_path)
                                         {
                                             let _ = file.set_modified(time);
                                         }
-                                        if cleanup_torrent {
-                                            let folder = DownloadManager::torrent_folder_from_parts(
-                                                &torrent_dest_dir,
-                                                &worker_url,
-                                                &torrent_output_dir,
-                                                &torrent_filename,
-                                            );
-                                            crate::torrent::cleanup_unselected_and_measure(
-                                                &folder,
-                                                &worker_url,
-                                                cleanup_selection.as_deref(),
-                                            )
-                                        } else {
-                                            None
-                                        }
                                     })
                                     .await;
-                                    if cleanup_torrent
-                                        && let (Ok(Some(size)), Some(manager), Some(item)) = (
-                                            measured_size,
-                                            weak_manager.upgrade(),
-                                            weak_item.upgrade(),
-                                        )
-                                        && manager.find(id).is_some()
-                                    {
-                                        item.set_detail(
-                                            gettext("Finished • {size}")
-                                                .replace("{size}", &fmt_bytes(size)),
-                                        );
-                                    }
                                 });
                             }
                         }
@@ -931,7 +825,6 @@ impl DownloadManager {
                             {
                                 item.set_detail(e.clone());
                                 item.set_status(DownloadStatus::Failed);
-                                this.torrent_pieces.borrow_mut().remove(&id);
                                 this.notify_finished(&item, Err(e));
                             }
                         } else if item.status() != DownloadStatus::Cancelled
@@ -1050,7 +943,6 @@ impl DownloadManager {
                                 .replace("{error}", &error),
                         );
                         item.set_status(DownloadStatus::Failed);
-                        this.torrent_pieces.borrow_mut().remove(&id);
                         this.persist_queue();
                         this.notify_finished(&item, Err(error));
                         this.changed();
@@ -1077,7 +969,6 @@ impl DownloadManager {
                             let error = problem.message();
                             item.set_detail(error.clone());
                             item.set_status(DownloadStatus::Failed);
-                            this.torrent_pieces.borrow_mut().remove(&id);
                             this.notify_finished(&item, Err(error));
                         }
                         this.start_next();
@@ -1101,7 +992,6 @@ impl DownloadManager {
                             // pops the failure dialog, which reads detail.
                             item.set_detail(e.clone());
                             item.set_status(DownloadStatus::Failed);
-                            this.torrent_pieces.borrow_mut().remove(&id);
                             this.notify_finished(&item, Err(e));
                         }
                         done = true;
@@ -1155,9 +1045,6 @@ impl DownloadManager {
                         if let Some(st) = this.segment_state.borrow_mut().get_mut(&id) {
                             st.mark(idx);
                         }
-                    }
-                    EngineMsg::TorrentPieces(have) => {
-                        this.torrent_pieces.borrow_mut().insert(id, have);
                     }
                     EngineMsg::PlaylistFile(event) => match *event {
                         crate::engine_msg::PlaylistFileEvent::Started {
@@ -1627,123 +1514,11 @@ impl DownloadManager {
             old.abort();
         }
     }
-
-    /// Spawn the torrent engine for a magnet row. Mirrors `spawn`'s contract so pause/cancel/retry and the stale-pump guard keep working.
-    pub(super) fn spawn_torrent(
-        self: &Rc<Self>,
-        item: DownloadItem,
-        magnet: String,
-        dest: std::path::PathBuf,
-    ) {
-        let recorded = item.output_dir().to_string();
-        let settings = &self.settings;
-        let seed_finished = settings.torrent_seed_finished();
-        let peer_limit: Option<usize> = None; // rqbit default
-        let download_bps = parse_rate(settings.speed_limit().trim());
-        let upload_bps = parse_rate(settings.torrent_upload_limit().trim());
-        let trackers: Option<Vec<String>> = None;
-        // A malformed blocklist URL fails loudly: silently torrenting without it would betray the user's intent.
-        let blocklist_url =
-            match crate::torrent::blocklist_url_of(&settings.torrent_blocklist_url()) {
-                Ok(url) => url,
-                Err(e) => {
-                    // Set detail BEFORE status: the status notify pops the
-                    // failure dialog, which reads detail.
-                    item.set_detail(e.to_string());
-                    item.set_status(DownloadStatus::Failed);
-                    self.changed();
-                    self.start_next();
-                    return;
-                }
-            };
-        // Invalid manual proxy fails loudly: no silent direct torrent while the user asked for a tunnel.
-        let proxy = match DownloadOptions::from_settings(settings).proxy_config() {
-            Ok(proxy) => proxy,
-            Err(e) => {
-                item.set_detail(e);
-                item.set_status(DownloadStatus::Failed);
-                self.changed();
-                self.start_next();
-                return;
-            }
-        };
-        // SOCKS5 takes over TCP peers + HTTP trackers; no listen port, so UPnP has nothing to forward: hardcoded off.
-        // Otherwise, listen only when seeding is enabled; UPnP is a separate opt-in.
-        let (listen_port, upnp) = crate::torrent::resolve_listen_config(
-            settings.torrent_seed_finished(),
-            settings.torrent_listen_port(),
-            settings.torrent_upnp(),
-        );
-        let net = crate::torrent::plan_torrent_net(
-            settings.torrent_dht(),
-            settings.torrent_lsd(),
-            listen_port,
-            upnp,
-            trackers,
-            proxy.as_ref(),
-        );
-        let is_file = crate::torrent::is_torrent_url(&magnet);
-        let source = if is_file {
-            match crate::torrent::archive_path_for_url(&magnet) {
-                Some(path) => crate::torrent::TorrentSource::File(path),
-                None => {
-                    item.set_detail(gettext("Torrent file is missing from the archive"));
-                    item.set_status(DownloadStatus::Failed);
-                    self.changed();
-                    self.start_next();
-                    return;
-                }
-            }
-        } else {
-            crate::torrent::TorrentSource::Magnet(magnet)
-        };
-        // Source validation can fail before an engine or pump exists. Do not
-        // register an attempt generation or channel until the source is ready.
-        let id = item.id();
-        let generation = self.epoch.borrow().get(&id).cloned().unwrap_or(0) + 1;
-        self.epoch.borrow_mut().insert(id, generation);
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let only_files = crate::torrent::get_selection(&item.url().to_string());
-        // Intake-recorded collision subfolders (file torrents) are already final; magnets use their recorded dir.
-        let dest_is_final = !recorded.is_empty() && is_file;
-        let handle = tokio_rt().spawn(crate::torrent::run_torrent(crate::torrent::TorrentJob {
-            id,
-            source,
-            dest,
-            seed_finished,
-            seed_ratio: settings.torrent_seed_ratio(),
-            seed_time_min: settings.torrent_seed_time(),
-            dht: net.dht,
-            peer_limit,
-            download_bps,
-            upload_bps,
-            listen_port: net.listen_port,
-            upnp: net.upnp,
-            trackers: net.trackers,
-            socks_proxy: net.socks_proxy,
-            blocklist_url,
-            lsd: net.lsd,
-            only_files,
-            dest_is_final,
-            tx,
-        }));
-        self.running.borrow_mut().insert(id, handle);
-        item.set_status(DownloadStatus::Downloading);
-        // Attempts start indeterminate (see spawn): clear stale fractions through "Starting torrent…".
-        item.set_progress(0.0);
-        item.set_detail(gettext("Starting torrent…"));
-        self.changed();
-        self.pump(item, id, generation, rx);
-    }
 }
 
 /// Validated worker preparation. The enum makes impossible combinations (such as a
-/// torrent without an output directory or a plain row without a start mode) unrepresentable.
+/// plain row without a start mode) unrepresentable.
 enum PreparedSpawn {
-    Torrent {
-        dest: std::path::PathBuf,
-        output_dir: Option<String>,
-    },
     Video,
     Plain {
         mode: StartMode,

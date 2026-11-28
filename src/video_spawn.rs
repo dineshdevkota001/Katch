@@ -1209,7 +1209,7 @@ mod tests {
     fn guarded_proxy_environment_clears_bypasses_and_covers_external_downloaders() {
         use std::ffi::OsStr;
 
-        let proxy = "http://grab:0123456789abcdef@127.0.0.1:43123";
+        let proxy = "http://katch:0123456789abcdef@127.0.0.1:43123";
         let mut command = tokio::process::Command::new("ffmpeg");
         apply_guarded_proxy_env(&mut command, Some(proxy));
         let envs: Vec<_> = command

@@ -7,7 +7,7 @@ use gtk4::glib;
 #[derive(
     Debug, Default, Clone, Copy, PartialEq, Eq, glib::Enum, serde::Serialize, serde::Deserialize,
 )]
-#[enum_type(name = "GrabDownloadStatus")]
+#[enum_type(name = "KatchDownloadStatus")]
 #[serde(rename_all = "lowercase")]
 pub enum DownloadStatus {
     #[default]
@@ -100,10 +100,10 @@ pub(crate) struct StoredItem {
     /// Completed pieces for segmented resume (v2+); absent on v1 or when unneeded.
     #[serde(default)]
     pub(crate) segments: Option<SegmentState>,
-    /// Multi-file torrent selection (v2+); re-staged on restore or resume would download everything.
+    /// Legacy per-file selection (v2+); unused, kept so older queue files still load.
     #[serde(default)]
     pub(crate) selected_files: Option<Vec<usize>>,
-    /// Recorded engine output folder for torrents (v2+).
+    /// Recorded engine output folder (v2+); empty/absent means use the row path.
     #[serde(default)]
     pub(crate) output_dir: Option<String>,
     /// Persisted video source (page or native manifest); older entries default to `None`.

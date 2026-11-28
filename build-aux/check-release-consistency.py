@@ -31,8 +31,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 CARGO_TOML = ROOT / "Cargo.toml"
 CARGO_LOCK = ROOT / "Cargo.lock"
 MESON_BUILD = ROOT / "meson.build"
-METAINFO = ROOT / "data" / "io.github.linuxuser67.Grab.metainfo.xml.in"
-FLATPAK = ROOT / "build-aux" / "io.github.linuxuser67.Grab.json"
+METAINFO = ROOT / "data" / "com.dineshdevkota001.katch.metainfo.xml.in"
+FLATPAK = ROOT / "build-aux" / "com.dineshdevkota001.katch.json"
 
 RELEASE_MARKER = '<release version="'
 
@@ -54,19 +54,19 @@ def lock_version() -> str:
     with CARGO_LOCK.open("rb") as fh:
         lock = tomllib.load(fh)
     for pkg in lock["package"]:
-        if pkg["name"] == "grab":
+        if pkg["name"] == "katch":
             return str(pkg["version"])
-    raise fail("Cargo.lock has no grab package")
+    raise fail("Cargo.lock has no katch package")
 
 
 def meson_project_version() -> str:
     text = MESON_BUILD.read_text(encoding="utf-8")
     match = re.search(
-        r"""project\(\s*['"]grab['"][\s\S]*?\bversion\s*:\s*['"]([^'"]+)['"]""",
+        r"""project\(\s*['"]katch['"][\s\S]*?\bversion\s*:\s*['"]([^'"]+)['"]""",
         text,
     )
     if match is None:
-        raise fail("meson.build has no readable Grab project version")
+        raise fail("meson.build has no readable Katch project version")
     return match.group(1)
 
 

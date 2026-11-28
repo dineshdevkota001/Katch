@@ -136,7 +136,7 @@ fn recheck_public_host(url: &str, kind: &str) -> Result<(), String> {
 
 /// Facade: HTTP fetch engine lives in [`download_fetch`](crate::download_fetch)
 /// now (no re-exports: the manager consumes it here, tests import it directly).
-use crate::download_fetch::{apply_torrent_limits, truncate_to_prefix};
+use crate::download_fetch::truncate_to_prefix;
 /// Facade: intake normalization lives in [`download_intake`](crate::download_intake)
 /// now; the re-exports keep the in-tree `crate::download::X` paths working.
 pub use crate::download_intake::normalize_url;
@@ -152,7 +152,7 @@ use crate::download_pieces::BLOCK_CELLS;
 use crate::download_pieces::SegmentState;
 /// Facade: rate parsing/pacing + progress text lives in
 /// [`download_rate`](crate::download_rate); the engine consumes it here, tests import it directly.
-use crate::download_rate::{parse_rate, publish_rate_limit};
+use crate::download_rate::publish_rate_limit;
 /// Facade: the row object lives in [`download_row`](crate::download_row) now;
 /// this re-export keeps every `crate::download::X` path working.
 pub use crate::download_row::DownloadItem;
@@ -490,9 +490,6 @@ pub struct DownloadManager {
     epoch: RefCell<HashMap<u64, u64>>,
     /// Resume bitmaps for segmented downloads (session-only, main thread).
     segment_state: RefCell<HashMap<u64, SegmentState>>,
-    /// Torrent per-piece haves by row (session-only, main thread, never
-    /// persisted: re-polled from the session on every spawn).
-    torrent_pieces: RefCell<HashMap<u64, Vec<bool>>>,
     /// Server-advertised Last-Modified by row, applied at Finished when
     /// the keep-server-date setting is on. Best-effort only.
     server_mtime: RefCell<HashMap<u64, SystemTime>>,
@@ -887,7 +884,6 @@ impl DownloadManager {
             epoch: RefCell::new(HashMap::new()),
             segment_state: RefCell::new(HashMap::new()),
             started: RefCell::new(HashSet::new()),
-            torrent_pieces: RefCell::new(HashMap::new()),
             server_mtime: RefCell::new(HashMap::new()),
             video_sources: RefCell::new(HashMap::new()),
             gallery_jobs: RefCell::new(HashMap::new()),
@@ -944,19 +940,8 @@ impl DownloadManager {
                 if let Some(s) = settings_weak.upgrade() {
                     let s = crate::settings::AppSettings::from(s);
                     publish_rate_limit(&s);
-                    apply_torrent_limits(&s);
                 }
             });
-        let settings_weak = this.settings.downgrade();
-        this.settings.connect_changed(
-            Some(crate::settings::key::TORRENT_UPLOAD_LIMIT),
-            move |_, _| {
-                if let Some(s) = settings_weak.upgrade() {
-                    let s = crate::settings::AppSettings::from(s);
-                    apply_torrent_limits(&s);
-                }
-            },
-        );
         // Scheduling preference: toggling it off stops the 30s timer entirely;
         // toggling it on restarts it. Weak ref: settings must not keep the manager alive.
         let sched_weak = Rc::downgrade(&this);
@@ -1202,49 +1187,6 @@ impl DownloadManager {
             .unwrap_or_else(|| self.effective_download_dir())
     }
 
-    /// Prepare the validated magnet and torrent-session settings for metadata lookup.
-    ///
-    /// # Errors
-    /// Returns a display-ready message when the magnet or torrent network
-    /// configuration is invalid.
-    pub(crate) fn prepare_magnet_metadata_lookup(
-        &self,
-        magnet: &str,
-    ) -> Result<(String, crate::torrent::SessionConfig), String> {
-        let magnet = normalize_url(magnet)?;
-        let settings = &self.settings;
-        let blocklist_url = crate::torrent::blocklist_url_of(&settings.torrent_blocklist_url())
-            .map_err(|error| error.to_string())?;
-        let proxy = DownloadOptions::from_settings(settings).proxy_config()?;
-        let (listen_port, upnp) = crate::torrent::resolve_listen_config(
-            settings.torrent_seed_finished(),
-            settings.torrent_listen_port(),
-            settings.torrent_upnp(),
-        );
-        let net = crate::torrent::plan_torrent_net(
-            settings.torrent_dht(),
-            settings.torrent_lsd(),
-            listen_port,
-            upnp,
-            None,
-            proxy.as_ref(),
-        );
-        Ok((
-            magnet,
-            crate::torrent::SessionConfig {
-                dht: net.dht,
-                peer_limit: None,
-                download_bps: parse_rate(settings.speed_limit().trim()),
-                upload_bps: parse_rate(settings.torrent_upload_limit().trim()),
-                listen_port: net.listen_port,
-                upnp: net.upnp,
-                socks_proxy: net.socks_proxy,
-                blocklist_url,
-                lsd: net.lsd,
-            },
-        ))
-    }
-
     /// Queue a download after listing its destination off GTK. The
     /// engine refuses a fresh row whose destination already exists, so
     /// duplicates surface as an error instead of scattering ` (1)` copies.
@@ -1309,16 +1251,9 @@ impl DownloadManager {
         let name = filename
             .filter(|s| sane_filename(s))
             .map(|s| s.to_string())
-            .unwrap_or_else(|| {
-                if crate::torrent::is_magnet(&url) {
-                    // Real name arrives with metadata; the info-hash stub labels the row until SuggestName renames it.
-                    crate::torrent::stub_name(&url).unwrap_or_else(|| filename_from_url(&url))
-                } else {
-                    filename_from_url(&url)
-                }
-            });
+            .unwrap_or_else(|| filename_from_url(&url));
         let name = shorten_filename(&name);
-        // Torrents record engine subfolders as output_dir, so the taken check covers those too.
+        // Recorded engine subfolders live in output_dir, so the taken check covers those too.
         let name = dedupe_filename(&name, |n| {
             let p = std::path::Path::new(&dir).join(n);
             // Plain rows never reach `clean_dest_parts`, so only the exact destination needs a reservation.
@@ -1330,97 +1265,7 @@ impl DownloadManager {
         });
         let item = DownloadItem::new(self.alloc_id_for_in(existing), &url, &name, &dir);
         item.set_referer(referer.unwrap_or_default());
-        if crate::torrent::is_magnet(&url) {
-            // Magnets carry no archive to recompute the output folder from later, so record their subfolder now.
-            item.set_output_dir(
-                std::path::Path::new(&dir)
-                    .join(&name)
-                    .to_string_lossy()
-                    .into_owned(),
-            );
-        }
         Ok(self.insert(item))
-    }
-
-    /// Intake for .torrent files: archive the bytes, then enqueue the
-    /// pseudo-URL like any other download (stub from the file stem, real
-    /// name arrives with metadata via SuggestName).
-    ///
-    /// # Errors
-    /// Returns a display-ready message when the bytes are not a valid torrent.
-    /// Archive and enqueue a .torrent without performing disk I/O on GTK.
-    pub async fn enqueue_torrent_file_async(
-        self: &Rc<Self>,
-        bytes: Vec<u8>,
-        file_name: &str,
-        dest_dir: Option<&str>,
-        only_files: Option<Vec<usize>>,
-    ) -> Result<DownloadItem, String> {
-        let (item, guard) = self
-            .enqueue_torrent_file_async_batched(bytes, file_name, dest_dir, only_files)
-            .await?;
-        drop(guard);
-        Ok(item)
-    }
-
-    pub(crate) async fn enqueue_torrent_file_async_batched(
-        self: &Rc<Self>,
-        bytes: Vec<u8>,
-        file_name: &str,
-        dest_dir: Option<&str>,
-        only_files: Option<Vec<usize>>,
-    ) -> Result<(DownloadItem, BatchGuard), String> {
-        let file_name = file_name.to_string();
-        let dir = self.resolve_dir(dest_dir);
-        let worker_file_name = file_name.clone();
-        let worker_dir = dir.clone();
-        let (pseudo, base, existing) = gio::spawn_blocking(move || {
-            // Validate the torrent and destination before archiving so a failed
-            // intake does not leave an unqueued archive behind.
-            let base = crate::torrent::intake_plan(&bytes).map(|(base, _multi)| base);
-            let existing =
-                crate::video_staging::try_dir_file_names(std::path::Path::new(&worker_dir))
-                    .map_err(|error| format!("Could not inspect torrent destination: {error}"))?;
-            let pseudo = crate::torrent::archive_torrent_file(&worker_file_name, &bytes)
-                .map_err(|error| error.to_string())?;
-            Ok::<_, String>((pseudo, base, existing))
-        })
-        .await
-        .map_err(|error| format!("Could not prepare torrent file: {error:?}"))??;
-
-        // Hold the queue only during the synchronous commit, not during disk I/O.
-        let guard = self.batch_guard();
-        if let Some(selection) = only_files {
-            crate::torrent::stage_selection(&pseudo, selection);
-        }
-        let stub = crate::torrent::stub_name_for_file(&file_name);
-        let item = self.enqueue_with_listing(&pseudo, Some(&dir), Some(&stub), &existing)?;
-
-        // The engine writes with overwrite:true, so reserve a collision-free
-        // output folder from the listing snapshot before it can be spawned.
-        if let Some(base) = base {
-            let candidate = std::path::Path::new(&dir).join(&base);
-            let candidate_s = candidate.to_string_lossy().into_owned();
-            let disk_taken = existing.iter().any(|entry| entry == &base);
-            let row_taken = self.items().any(|row| row.output_dir() == candidate_s);
-            if disk_taken || row_taken || self.dest_reserved(&candidate) {
-                let name = dedupe_filename(&base, |name| {
-                    let path = std::path::Path::new(&dir).join(name);
-                    existing.iter().any(|entry| entry == name)
-                        || self.dest_reserved(&path)
-                        || self
-                            .items()
-                            .any(|row| row.output_dir() == path.to_string_lossy())
-                });
-                item.set_output_dir(
-                    std::path::Path::new(&dir)
-                        .join(&name)
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-            }
-        }
-        Ok((item, guard))
     }
 
     /// Final filename policy, shared by intake naming and late server/container suggestions: shorten, then the opt-in ASCII fold. Dedupe stays at the call sites.
@@ -3156,9 +3001,6 @@ impl DownloadManager {
             return;
         }
         if let Some(item) = self.find(id) {
-            if crate::torrent::is_torrent(&item.url()) {
-                crate::torrent::pause_download(id);
-            }
             if item.status() == DownloadStatus::Downloading {
                 if item.is_gallery() {
                     self.finish_gallery_file_rows(id, DownloadStatus::Paused);
@@ -3193,15 +3035,12 @@ impl DownloadManager {
         }
     }
 
-    /// Rename a download: the list label plus the file on disk when already fetched. Only completed and queued rows qualify: mid-transfer the engine owns the path, and torrent rows map to session outputs.
+    /// Rename a download: the list label plus the file on disk when already fetched. Only completed and queued rows qualify: mid-transfer the engine owns the path.
     ///
     /// # Errors
     /// Returns a display-ready message when the row cannot be renamed.
     pub fn rename_download(self: &Rc<Self>, id: u64, new_name: &str) -> Result<(), String> {
         let item = self.find(id).ok_or_else(|| gettext("Download not found"))?;
-        if crate::torrent::is_torrent(&item.url()) {
-            return Err(gettext("Renaming torrent downloads isn't supported"));
-        }
         match item.status() {
             DownloadStatus::Done | DownloadStatus::Queued | DownloadStatus::Scheduled => {}
             DownloadStatus::Downloading => {
@@ -3482,71 +3321,22 @@ impl DownloadManager {
         item
     }
 
-    /// Engine's real output folder for a torrent row: recorded at enqueue, else recomputed from the archive, else the row's own path.
-    /// The recomputed leaf goes through the same guard as the write path; the
-    /// recorded branch refuses a path that is itself a symlink. Either way, a
-    /// symlink planted after the download finished can't divert the
-    /// delete/trash onto its target.
-    #[cfg(test)]
-    fn torrent_folder(item: &DownloadItem) -> std::path::PathBuf {
-        let dest_dir = item.dest_dir().to_string();
-        let url = item.url().to_string();
-        let output_dir = item.output_dir().to_string();
-        let filename = item.filename().to_string();
-        Self::torrent_folder_from_parts(&dest_dir, &url, &output_dir, &filename)
-    }
-
-    /// Resolve a torrent output folder from plain path metadata so the same
-    /// guard can run on a blocking worker without moving a GTK object.
-    fn torrent_folder_from_parts(
-        dest_dir: &str,
-        url: &str,
-        recorded: &str,
-        filename: &str,
-    ) -> std::path::PathBuf {
-        if !recorded.is_empty() {
-            let path = std::path::PathBuf::from(recorded);
-            // Refuse a recorded folder that is itself a symlink: swapped in
-            // after the finish, cleanup could otherwise run through it.
-            let is_link = std::fs::symlink_metadata(&path)
-                .map(|m| m.file_type().is_symlink())
-                .unwrap_or(false);
-            if !is_link {
-                return path;
-            }
-        }
-        let dest = std::path::PathBuf::from(dest_dir);
-        crate::torrent::torrent_output_dir(&dest, url)
-            .map(|folder| crate::torrent::guard_output_folder(&dest, folder))
-            .unwrap_or_else(|| dest.join(filename))
-    }
-
-    /// Per-piece completion for the block map: segmented bitmap, torrent haves, or a prefix fill from byte progress. Empty when nothing is known.
+    /// Per-piece completion for the block map: segmented bitmap, or a prefix fill from byte progress. Empty when nothing is known.
     pub fn piece_bitmap(&self, id: u64) -> Vec<bool> {
         if let Some(st) = self.segment_state.borrow().get(&id) {
             return st.done.clone();
         }
-        if let Some(have) = self.torrent_pieces.borrow().get(&id) {
-            return have.clone();
-        }
         let Some(item) = self.find(id) else {
             return Vec::new();
         };
-        if crate::torrent::is_torrent(&item.url()) || item.progress() <= 0.0 {
+        if item.progress() <= 0.0 {
             return Vec::new();
         }
         let filled = (item.progress().clamp(0.0, 1.0) * BLOCK_CELLS as f64) as usize;
         (0..BLOCK_CELLS).map(|i| i < filled).collect()
     }
 
-    /// The folder Delete may trash for a gallery row.
-    ///
-    /// Returns `Some` only when the stored job proves Grab owns the folder:
-    /// the recorded subfolder must be a direct child of the row's `dest_dir`,
-    /// named exactly the row's filename. Anything else — legacy rows whose
-    /// job points at the parent itself, a missing or mismatched record —
-    /// yields `None` and Delete removes just the row.
-    /// Drop every finished row (files stay on disk). Still-seeding torrents leave the session first. Returns the cleared count.
+    /// Drop every finished row (files stay on disk). Returns the cleared count.
     pub fn clear_finished(self: &Rc<Self>) -> usize {
         let before = self.store.n_items();
         let visible_finished = self.finished_count();
@@ -3560,14 +3350,6 @@ impl DownloadManager {
         self.drop_finished_rows(&finished_owners);
         let removed_rows = (before - self.store.n_items()) as usize;
         if removed_rows > 0 {
-            // Same hygiene as a restart: drop archives and selections no remaining row references.
-            let referenced: std::collections::HashSet<String> = self
-                .items()
-                .map(|it| it.url().to_string())
-                .filter(|u| crate::torrent::is_torrent(u))
-                .collect();
-            crate::torrent::sweep_archives(&referenced);
-            crate::torrent::prune_selections(&referenced);
             self.persist_queue();
             self.changed();
         }
@@ -3641,12 +3423,6 @@ impl DownloadManager {
             .filter(|item| owner_ids.contains(&item.id()))
             .map(|item| (item.id(), item))
             .collect::<HashMap<_, _>>();
-        for item in owner_items.values() {
-            if crate::torrent::is_torrent(&item.url()) {
-                crate::torrent::forget_download(item.id());
-            }
-        }
-
         let released = owner_items
             .values()
             .filter(|item| item.public_only())

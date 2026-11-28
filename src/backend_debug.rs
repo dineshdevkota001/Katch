@@ -1,4 +1,4 @@
-//! Backend debug output: opt-in via `GRAB_DEBUG_BACKEND=1`.
+//! Backend debug output: opt-in via `KATCH_DEBUG_BACKEND=1`.
 //!
 //! When enabled, every yt-dlp/gallery-dl spawn logs its full argv and every
 //! backend stderr chunk is echoed to the terminal live. The backends' pipes
@@ -10,16 +10,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// Call once at startup. Enables backend debug output when the
-/// `GRAB_DEBUG_BACKEND` environment variable parses as true (see
+/// `KATCH_DEBUG_BACKEND` environment variable parses as true (see
 /// [`parse_flag`]): unset, empty, `0`, and `false` all keep it off.
 pub fn init() {
-    if parse_flag(std::env::var_os("GRAB_DEBUG_BACKEND").as_deref()) {
+    if parse_flag(std::env::var_os("KATCH_DEBUG_BACKEND").as_deref()) {
         ENABLED.store(true, Ordering::Relaxed);
-        eprintln!("[grab] GRAB_DEBUG_BACKEND=1: backend argv and stderr will be echoed");
+        eprintln!("[katch] KATCH_DEBUG_BACKEND=1: backend argv and stderr will be echoed");
     }
 }
 
-/// `GRAB_DEBUG_BACKEND` truthiness: true unless unset, empty, `0`, or
+/// `KATCH_DEBUG_BACKEND` truthiness: true unless unset, empty, `0`, or
 /// `false`. Pure for tests.
 fn parse_flag(v: Option<&std::ffi::OsStr>) -> bool {
     match v {

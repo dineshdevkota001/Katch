@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/com/dineshdevkota001/katch">
+    <file alias="metainfo.xml">data/com.dineshdevkota001.katch.metainfo.xml.in</file>
+  </gresource>
+</gresources>

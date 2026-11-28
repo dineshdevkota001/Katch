@@ -1,13 +1,6 @@
 [advisories]
-# RUSTSEC-2026-0293 (ringbuf <0.5.2): double free in Consumer::skip/clear
-# when an element's Drop panics. Not exploitable in this tree: the only
-# ringbuf user is librqbit-utp 0.7.0, whose buffer is SharedRb<Heap<u8>>
-# (stream_tx.rs) — u8's drop cannot panic, so the trigger is unreachable.
-# Upgrade blocked upstream: librqbit-utp 0.7.0 (newest) pins ringbuf ^0.4.7,
-# ringbuf 0.4.9 is yanked. Revisit when librqbit moves to ringbuf 0.5.
-#
 # The zip advisories (RUSTSEC-2026-0367/0368/0369) need no exemption
 # anymore: they are patched in zip >=9.0.0, and the lockfile now resolves
 # zip 9.6.0 (yt-dlp 2.10.0 no longer pins zip 8). Do not re-add them
 # blindly — a future zip advisory must reach the audit job.
-ignore = ["RUSTSEC-2026-0293"]
+ignore = []

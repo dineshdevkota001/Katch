@@ -56,7 +56,7 @@ jobs:
           # The x86_64 runner shares the default-branch cache used by
           # flatpak-build.yml. ARM64 must use a separate SDK cache because
           # Flatpak refs contain architecture-specific binaries.
-          key: ${{ matrix.tarball_arch == 'x86_64' && format('flatpak-sdk-{0}-{1}', runner.os, hashFiles('build-aux/io.github.linuxuser67.Grab.json')) || format('tarball-sdk-{0}-{1}-{2}', runner.os, matrix.tarball_arch, hashFiles('build-aux/io.github.linuxuser67.Grab.json')) }}
+          key: ${{ matrix.tarball_arch == 'x86_64' && format('flatpak-sdk-{0}-{1}', runner.os, hashFiles('build-aux/com.dineshdevkota001.katch.json')) || format('tarball-sdk-{0}-{1}-{2}', runner.os, matrix.tarball_arch, hashFiles('build-aux/com.dineshdevkota001.katch.json')) }}
           restore-keys: ${{ matrix.tarball_arch == 'x86_64' && format('flatpak-sdk-{0}-', runner.os) || format('tarball-sdk-{0}-{1}-', runner.os, matrix.tarball_arch) }}
 
       - name: Cache Cargo registry
@@ -80,7 +80,7 @@ jobs:
       - name: Install GNOME SDK and Rust
         timeout-minutes: 25
         run: |
-          RUNTIME=$(python3 -c "import json; print(json.load(open('build-aux/io.github.linuxuser67.Grab.json'))['runtime-version'])")
+          RUNTIME=$(python3 -c "import json; print(json.load(open('build-aux/com.dineshdevkota001.katch.json'))['runtime-version'])")
           echo "RUNTIME=$RUNTIME" >> "$GITHUB_ENV"
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
           # The rust-stable extension follows freedesktop-sdk branches

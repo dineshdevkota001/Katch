@@ -61,7 +61,7 @@ msgstr ""
 #: src/application.rs:728
 msgid ""
 "Could not restore the saved queue. The original queue file was preserved; "
-"restart Grab to try again."
+"restart Katch to try again."
 msgstr ""
 
 #: src/application.rs:803
@@ -1301,7 +1301,7 @@ msgstr ""
 
 #: src/preferences.rs:462
 msgid ""
-"The previous pairing code could not be read safely, so Grab generated a new "
+"The previous pairing code could not be read safely, so Katch generated a new "
 "one. Enter this code in the extension's settings to restore cookie "
 "forwarding."
 msgstr ""
@@ -2133,7 +2133,7 @@ msgid "Keyboard Shortcuts"
 msgstr ""
 
 #: src/window.rs:296
-msgid "About Grab"
+msgid "About Katch"
 msgstr ""
 
 #: src/window.rs:302 src/window.rs:305

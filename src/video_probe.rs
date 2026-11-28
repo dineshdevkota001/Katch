@@ -65,7 +65,7 @@ pub fn drive_direct_url(url: &str) -> Option<String> {
 }
 
 /// Whether the string is an HTTP(S) URL: the only scheme the dialog probes for
-/// media (magnets belong to their own flows).
+/// media.
 pub fn is_http_url(url: &str) -> bool {
     url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
 }

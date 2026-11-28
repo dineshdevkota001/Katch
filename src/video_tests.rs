@@ -477,7 +477,7 @@ fn domain_unknown_not_match() {
 #[test]
 fn clean_staging_refuses_outside_root() {
     // /tmp is outside the staging root, so clean_staging must delete nothing.
-    let fake = std::env::temp_dir().join("grab-video-PROMISE-I-WILL-NOT-DELETE");
+    let fake = std::env::temp_dir().join("katch-video-PROMISE-I-WILL-NOT-DELETE");
     std::fs::create_dir_all(&fake).unwrap();
     clean_staging(&fake);
     assert!(fake.exists());
@@ -512,7 +512,7 @@ fn ensure_staging_dir_rejects_symlink_escape() {
     // Pre-planted symlink at the item path: refused before anything is
     // created through it (leaf-first check, not the old create-then-verify).
     std::fs::create_dir_all(staging_root()).unwrap();
-    let outside = std::env::temp_dir().join("grab-video-escape-target");
+    let outside = std::env::temp_dir().join("katch-video-escape-target");
     let _ = std::fs::remove_dir_all(&outside);
     let _ = std::fs::remove_file(&outside);
     std::fs::create_dir_all(&outside).unwrap();
@@ -533,7 +533,7 @@ fn ensure_staging_dir_refuses_dangling_link() {
     // create-then-verify refused too, but only via a confusing "File exists"
     // OS error from create_dir_all hitting EEXIST on the link).
     std::fs::create_dir_all(staging_root()).unwrap();
-    let base = std::env::temp_dir().join(format!("grab-video-dangle-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("katch-video-dangle-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     let target = base.join("never-created");
@@ -686,8 +686,8 @@ fn find_in_dirs_none_when_non_executable() {
 fn user_lib_dir_ends_with_grab_libs() {
     let d = user_lib_dir();
     assert!(
-        d.ends_with("grab/libs"),
-        "expected …/grab/libs, got {}",
+        d.ends_with("katch/libs"),
+        "expected …/katch/libs, got {}",
         d.display()
     );
 }
@@ -972,7 +972,7 @@ fn resume_attempt_labels_reresolve_as_resuming() {
     // Parked row keeps its staging manifest, so re-resolve reads "Resuming download…". Probe fails on dumb fakes; harmless.
     let dir = std::env::temp_dir().join(format!("grab-resume-label-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let libs = dir.join("xdg").join("grab").join("libs");
+    let libs = dir.join("xdg").join("katch").join("libs");
     let system = dir.join("system");
     std::fs::create_dir_all(&libs).unwrap();
     std::fs::create_dir_all(&system).unwrap();
@@ -1959,38 +1959,38 @@ fn live_hls_format_spec_accepts_native_and_generic_https_manifests() {
 
 #[test]
 fn ytdlp_template_parses_absolute_counts() {
-    let p = parse_ytdlp_template("[Grab];downloading;47448064;52428800;52428800;1293945;4")
+    let p = parse_ytdlp_template("[Katch];downloading;47448064;52428800;52428800;1293945;4")
         .expect("progress");
     assert_eq!(p.downloaded, Some(47448064));
     assert_eq!(p.total, Some(52428800));
     assert!((p.speed.expect("speed") - 1293945.0).abs() < 1e-6);
     assert_eq!(p.eta, Some(4));
     // Estimate folds in when the total is unknown; NA means unknown.
-    let p = parse_ytdlp_template("[Grab];downloading;100;NA;200;NA;Unknown").expect("progress");
+    let p = parse_ytdlp_template("[Katch];downloading;100;NA;200;NA;Unknown").expect("progress");
     assert_eq!(p.downloaded, Some(100));
     assert_eq!(p.total, Some(200));
     assert_eq!(p.speed, None);
     assert_eq!(p.eta, None);
     // Finished lines still carry final counts; error lines carry none.
-    let p = parse_ytdlp_template("[Grab];finished;52428800;52428800;52428800;NA;0").expect("done");
+    let p = parse_ytdlp_template("[Katch];finished;52428800;52428800;52428800;NA;0").expect("done");
     assert_eq!(p.downloaded, Some(52428800));
-    assert_eq!(parse_ytdlp_template("[Grab];error;NA;NA;NA;NA;NA"), None);
+    assert_eq!(parse_ytdlp_template("[Katch];error;NA;NA;NA;NA;NA"), None);
     // Foreign lines never parse, including bare paths, so the after_move sniffer keeps working.
     assert_eq!(parse_ytdlp_template("[download] 45.2% of 50MiB"), None);
     assert_eq!(parse_ytdlp_template("[Merger] Merging"), None);
     assert_eq!(parse_ytdlp_template("[info] x"), None);
     assert_eq!(parse_ytdlp_template("garbage"), None);
-    assert_eq!(parse_ytdlp_template("/tmp/grab/abc.mp4"), None);
+    assert_eq!(parse_ytdlp_template("/tmp/katch/abc.mp4"), None);
     assert!(is_ytdlp_merge_line("[Merger] Merging formats"));
     assert!(is_ytdlp_merge_line("[ExtractAudio] Destination"));
     assert!(!is_ytdlp_merge_line("[download] 10% of 1MiB"));
     assert_eq!(
-        parse_ytdlp_after_move("/tmp/grab/abc.mp4"),
-        Some("/tmp/grab/abc.mp4")
+        parse_ytdlp_after_move("/tmp/katch/abc.mp4"),
+        Some("/tmp/katch/abc.mp4")
     );
     assert_eq!(parse_ytdlp_after_move("[download] 10%"), None);
     assert_eq!(parse_ytdlp_after_move(""), None);
-    let p = parse_ytdlp_template("[Grab];downloading;805306368;1610612736;1610612736;1048576;768")
+    let p = parse_ytdlp_template("[Katch];downloading;805306368;1610612736;1610612736;1048576;768")
         .expect("progress");
     assert_eq!(p.downloaded, Some(805306368));
     assert_eq!(p.total, Some(1610612736));
@@ -2612,36 +2612,36 @@ fn browser_override_dirs_match_lookup_roots() {
 #[test]
 fn browser_override_command_covers_all_channels() {
     assert_eq!(
-        browser_override_command_for("chrome", "io.github.linuxuser67.Grab").as_deref(),
+        browser_override_command_for("chrome", "com.dineshdevkota001.katch").as_deref(),
         Some(
             "flatpak override --user --filesystem=~/.config/google-chrome:ro \
              --filesystem=~/.config/google-chrome-beta:ro \
              --filesystem=~/.config/google-chrome-unstable:ro \
-             io.github.linuxuser67.Grab"
+             com.dineshdevkota001.katch"
         )
     );
     assert_eq!(
-        browser_override_command_for("zen", "io.github.linuxuser67.Grab").as_deref(),
+        browser_override_command_for("zen", "com.dineshdevkota001.katch").as_deref(),
         Some(
             "flatpak override --user --filesystem=~/.zen:ro \
-             --filesystem=~/.config/zen:ro io.github.linuxuser67.Grab"
+             --filesystem=~/.config/zen:ro com.dineshdevkota001.katch"
         )
     );
     assert_eq!(
-        browser_override_command_for("firefox", "io.github.linuxuser67.Grab").as_deref(),
+        browser_override_command_for("firefox", "com.dineshdevkota001.katch").as_deref(),
         Some(
             "flatpak override --user --filesystem=~/.mozilla/firefox:ro \
              --filesystem=~/.config/mozilla/firefox:ro \
              --filesystem=~/snap/firefox/common/.mozilla/firefox:ro \
-             io.github.linuxuser67.Grab"
+             com.dineshdevkota001.katch"
         )
     );
     assert_eq!(
-        browser_override_command_for("none", "io.github.linuxuser67.Grab"),
+        browser_override_command_for("none", "com.dineshdevkota001.katch"),
         None
     );
     assert_eq!(
-        browser_override_command_for("mystery", "io.github.linuxuser67.Grab"),
+        browser_override_command_for("mystery", "com.dineshdevkota001.katch"),
         None
     );
 }
@@ -2870,7 +2870,7 @@ fn user_ytdlp_wins_and_legacy_user_ffmpeg_is_ignored() {
     // and ffprobe copies must not override a complete system toolchain.
     let dir = std::env::temp_dir().join(format!("grab-userlibs-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let libs = dir.join("xdg").join("grab").join("libs");
+    let libs = dir.join("xdg").join("katch").join("libs");
     let system = dir.join("system");
     std::fs::create_dir_all(&libs).unwrap();
     std::fs::create_dir_all(&system).unwrap();
@@ -2894,7 +2894,7 @@ fn lookup_resolves_yt_dlp_without_requiring_ffmpeg() {
     let dir = std::env::temp_dir().join(format!("grab-lookup-tools-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let xdg = dir.join("xdg");
-    let libs = xdg.join("grab").join("libs");
+    let libs = xdg.join("katch").join("libs");
     let path_only = dir.join("path");
     std::fs::create_dir_all(&libs).unwrap();
     std::fs::create_dir_all(&path_only).unwrap();
@@ -2924,7 +2924,7 @@ fn fetch_video_infos_succeeds_with_yt_dlp_only_and_no_staging_root() {
             .as_nanos()
     ));
     let xdg = dir.join("xdg");
-    let libs = xdg.join("grab").join("libs");
+    let libs = xdg.join("katch").join("libs");
     let path_only = dir.join("path");
     std::fs::create_dir_all(&libs).unwrap();
     std::fs::create_dir_all(&path_only).unwrap();
@@ -3542,11 +3542,11 @@ fn playlist_download_argv_uses_original_selected_indices_and_tagged_events() {
         true,
         "mp4",
         std::path::Path::new("/usr/bin/ffmpeg"),
-        std::path::Path::new("/tmp/grab-playlist"),
+        std::path::Path::new("/tmp/katch-playlist"),
         crate::video_argv::PlaylistRunSelection {
             indices: &[0, 2, 6],
             event_nonce: "testnonce",
-            info_json_path: std::path::Path::new("/tmp/grab-playlist-info.json"),
+            info_json_path: std::path::Path::new("/tmp/katch-playlist-info.json"),
         },
     )
     .expect("valid playlist selection");
@@ -3564,14 +3564,14 @@ fn playlist_download_argv_uses_original_selected_indices_and_tagged_events() {
     assert_eq!(
         value_after(&argv, "--progress-template"),
         Some(
-            "download:@GRAB:testnonce:PROGRESS\t%(info.id)j\t%(info.playlist_index)j\t%(progress.status)j\t%(progress.downloaded_bytes)j\t%(progress.total_bytes)j\t%(progress.total_bytes_estimate)j"
+            "download:@KATCH:testnonce:PROGRESS\t%(info.id)j\t%(info.playlist_index)j\t%(progress.status)j\t%(progress.downloaded_bytes)j\t%(progress.total_bytes)j\t%(progress.total_bytes_estimate)j"
         )
     );
     assert!(argv.iter().any(|arg| {
-        arg == "before_dl:@GRAB:testnonce:START\t%(id)j\t%(playlist_index)j\t%(filename)j"
+        arg == "before_dl:@KATCH:testnonce:START\t%(id)j\t%(playlist_index)j\t%(filename)j"
     }));
     assert!(argv.iter().any(|arg| {
-        arg == "after_move:@GRAB:testnonce:DONE\t%(id)j\t%(playlist_index)j\t%(filepath)j"
+        arg == "after_move:@KATCH:testnonce:DONE\t%(id)j\t%(playlist_index)j\t%(filepath)j"
     }));
 }
 
@@ -4080,7 +4080,7 @@ for a in "$@"; do
     if [ "$prev" = "-o" ]; then out="$a"; fi
     prev="$a"
 done
-echo "[Grab];downloading;3;100;100;1000;5"
+echo "[Katch];downloading;3;100;100;1000;5"
 printf 'tsbytes' > "$out.part"
 exit 0
 "#
@@ -4109,7 +4109,7 @@ for a in "$@"; do
     if [ "$prev" = "-o" ]; then out="$a"; fi
     prev="$a"
 done
-echo "[Grab];downloading;3;100;100;1000;5"
+echo "[Katch];downloading;3;100;100;1000;5"
 printf 'tsbytes' > "$out.part"
 echo "ERROR: ffmpeg exited with code 183" >&2
 echo '  File "yt_dlp/YoutubeDL.py", line 1092, in trouble' >&2
@@ -4314,7 +4314,7 @@ for a in "$@"; do
     if [ "$prev" = "-o" ]; then out="$a"; fi
     prev="$a"
 done
-echo "[Grab];downloading;1;100;100;1000;5"
+echo "[Katch];downloading;1;100;100;1000;5"
 printf 'partial' > "$out.part"
 printf '{"downloader": {"current_fragment": {"index": 0}}}' > "$out.ytdl"
 sleep 60
@@ -4562,7 +4562,7 @@ for a in "$@"; do
     if [ "$prev" = "-o" ]; then out="$a"; fi
     prev="$a"
 done
-echo "[Grab];downloading;8;100;100;1000;5"
+echo "[Katch];downloading;8;100;100;1000;5"
 printf 'recorded' > "$out.part"
 printf '{"downloader": {"current_fragment": {"index": 7}}}' > "$out.ytdl"
 exit 0
@@ -5780,11 +5780,11 @@ for a in "$@"; do
     if [ "$prev" = "-o" ]; then out="$a"; fi
     prev="$a"
 done
-echo '[Grab];downloading;1000000;2000000;2000000;NA;NA'
-echo '[Grab];downloading;2000000;2000000;2000000;NA;NA'
-echo '[Grab];downloading;2000000;100000000;100000000;NA;NA'
-echo '[Grab];downloading;44000000;100000000;100000000;NA;NA'
-echo '[Grab];downloading;46000000;40000000;40000000;NA;NA'
+echo '[Katch];downloading;1000000;2000000;2000000;NA;NA'
+echo '[Katch];downloading;2000000;2000000;2000000;NA;NA'
+echo '[Katch];downloading;2000000;100000000;100000000;NA;NA'
+echo '[Katch];downloading;44000000;100000000;100000000;NA;NA'
+echo '[Katch];downloading;46000000;40000000;40000000;NA;NA'
 out="$(printf '%s' "$out" | sed 's/%(ext)s/mp4/')"
 printf 'hlsbytes' > "$out"
 printf '%s\n' "$out"
@@ -5872,9 +5872,9 @@ for a in "$@"; do
     if [ "$prev" = "-o" ]; then out="$a"; fi
     prev="$a"
 done
-echo '[Grab];downloading;1000000;640000000;640000000;NA;NA'
-echo '[Grab];downloading;639700000;640000000;640000000;NA;NA'
-echo '[Grab];downloading;639700000;1100000000;1100000000;NA;NA'
+echo '[Katch];downloading;1000000;640000000;640000000;NA;NA'
+echo '[Katch];downloading;639700000;640000000;640000000;NA;NA'
+echo '[Katch];downloading;639700000;1100000000;1100000000;NA;NA'
 out="$(printf '%s' "$out" | sed 's/%(ext)s/mp4/')"
 printf 'hlsbytes' > "$out"
 printf '%s\n' "$out"
@@ -5962,10 +5962,10 @@ for a in "$@"; do
     if [ "$prev" = "-o" ]; then out="$a"; fi
     prev="$a"
 done
-echo '[Grab];downloading;1000000;NA;640000000;NA;NA'
-echo '[Grab];downloading;18000000;NA;1013792256;NA;NA'
-echo '[Grab];downloading;18500000;NA;533418666;NA;NA'
-echo '[Grab];downloading;400000000;NA;533418666;NA;NA'
+echo '[Katch];downloading;1000000;NA;640000000;NA;NA'
+echo '[Katch];downloading;18000000;NA;1013792256;NA;NA'
+echo '[Katch];downloading;18500000;NA;533418666;NA;NA'
+echo '[Katch];downloading;400000000;NA;533418666;NA;NA'
 out="$(printf '%s' "$out" | sed 's/%(ext)s/mp4/')"
 printf 'hlsbytes' > "$out"
 printf '%s\n' "$out"
@@ -6054,14 +6054,14 @@ for a in "$@"; do
     if [ "$prev" = "-o" ]; then out="$a"; fi
     prev="$a"
 done
-echo '[Grab];downloading;0;11000000;11000000;NA;NA'
-echo '[Grab];downloading;5000000;11000000;11000000;NA;NA'
-echo '[Grab];downloading;11000000;11000000;11000000;NA;NA'
-echo '[Grab];finished;11000000;11000000;11000000;NA;NA'
-echo '[Grab];downloading;0;400000;400000;NA;NA'
-echo '[Grab];downloading;200000;400000;400000;NA;NA'
-echo '[Grab];downloading;400000;400000;400000;NA;NA'
-echo '[Grab];finished;400000;400000;400000;NA;NA'
+echo '[Katch];downloading;0;11000000;11000000;NA;NA'
+echo '[Katch];downloading;5000000;11000000;11000000;NA;NA'
+echo '[Katch];downloading;11000000;11000000;11000000;NA;NA'
+echo '[Katch];finished;11000000;11000000;11000000;NA;NA'
+echo '[Katch];downloading;0;400000;400000;NA;NA'
+echo '[Katch];downloading;200000;400000;400000;NA;NA'
+echo '[Katch];downloading;400000;400000;400000;NA;NA'
+echo '[Katch];finished;400000;400000;400000;NA;NA'
 out="$(printf '%s' "$out" | sed 's/%(ext)s/mp4/')"
 printf 'hlsbytes' > "$out"
 printf '%s\n' "$out"
@@ -6172,13 +6172,13 @@ for a in "$@"; do
     if [ "$prev" = "-o" ]; then out="$a"; fi
     prev="$a"
 done
-echo '[Grab];downloading;0;11000000;11000000;NA;NA'
-echo '[Grab];downloading;11000000;11000000;11000000;NA;NA'
-echo '[Grab];finished;11000000;11000000;11000000;NA;NA'
-echo '[Grab];downloading;0;9000000;9000000;NA;NA'
-echo '[Grab];downloading;4500000;9000000;9000000;NA;NA'
-echo '[Grab];downloading;9000000;9000000;9000000;NA;NA'
-echo '[Grab];finished;9000000;9000000;9000000;NA;NA'
+echo '[Katch];downloading;0;11000000;11000000;NA;NA'
+echo '[Katch];downloading;11000000;11000000;11000000;NA;NA'
+echo '[Katch];finished;11000000;11000000;11000000;NA;NA'
+echo '[Katch];downloading;0;9000000;9000000;NA;NA'
+echo '[Katch];downloading;4500000;9000000;9000000;NA;NA'
+echo '[Katch];downloading;9000000;9000000;9000000;NA;NA'
+echo '[Katch];finished;9000000;9000000;9000000;NA;NA'
 out="$(printf '%s' "$out" | sed 's/%(ext)s/mp4/')"
 printf 'hlsbytes' > "$out"
 printf '%s\n' "$out"
@@ -6268,7 +6268,7 @@ fn fake_ytdlp_hls_goes_silent(dir: &std::path::Path) -> std::path::PathBuf {
         &bin,
         probe_guard(
             r#"#!/bin/sh
-echo '[Grab];downloading;1000000;2000000;2000000;NA;NA'
+echo '[Katch];downloading;1000000;2000000;2000000;NA;NA'
 sleep 30
 exit 0
 "#,
@@ -6299,7 +6299,7 @@ for a in "$@"; do
 done
 i=0
 while [ $i -lt 10 ]; do
-    echo '[Grab];downloading;1000000;2000000;2000000;NA;NA'
+    echo '[Katch];downloading;1000000;2000000;2000000;NA;NA'
     i=$((i+1))
     sleep 0.5
 done
@@ -7093,7 +7093,7 @@ fn dump_json_referer_is_origin_only_and_invalid_values_are_omitted() {
 fn fetch_video_page_returns_playlist_for_expansion() {
     // Collection URLs expand for dialog-less rows, never parse as empty videos.
     let bin = fake_argv_dump_bin(
-        "grab-playlistshape",
+        "katch-playlistshape",
         &serde_json::json!({
             "_type": "playlist",
             "id": "pl",
@@ -9465,7 +9465,7 @@ if [ -n "$dump" ]; then
     printf '{"subtitles":{"en":[{"url":"http://x/en","ext":"vtt"}]},"automatic_captions":{}}'
     exit 0
 fi
-echo "[Grab];downloading;7;7;7;1000;0"
+echo "[Katch];downloading;7;7;7;1000;0"
 echo "[Merger] Merging formats"
 echo "$out"
 printf 'unified' > "$out"
@@ -10159,12 +10159,12 @@ for a in "$@"; do
     prev="$a"
 done
 out="$(printf '%s' "$out" | sed 's/%(ext)s/mp4/')"
-echo "[Grab];downloading;0;100;100;1000;5"
-echo "[Grab];downloading;100;100;100;1000;0"
-echo "[Grab];finished;100;100;100;0;0"
-echo "[Grab];downloading;0;50;50;1000;5"
-echo "[Grab];downloading;50;50;50;1000;0"
-echo "[Grab];finished;50;50;50;0;0"
+echo "[Katch];downloading;0;100;100;1000;5"
+echo "[Katch];downloading;100;100;100;1000;0"
+echo "[Katch];finished;100;100;100;0;0"
+echo "[Katch];downloading;0;50;50;1000;5"
+echo "[Katch];downloading;50;50;50;1000;0"
+echo "[Katch];finished;50;50;50;0;0"
 echo "[Merger] Merging formats"
 echo "$out"
 printf 'twolegs' > "$out"
@@ -10586,7 +10586,7 @@ for a in "$@"; do
     if [ "$prev" = "-o" ]; then out="$a"; fi
     prev="$a"
 done
-echo "[Grab];downloading;3;100;100;1000;5"
+echo "[Katch];downloading;3;100;100;1000;5"
 printf 'tsbytes' > "$out.part"
 sleep 30 & wait
 "#,
@@ -10686,7 +10686,7 @@ async fn group_quiescence_waits_until_all_descendants_exit() {
     let descendant_pid_file = dir.join("recorder-descendant-pid");
     std::fs::write(
         &script,
-        "#!/bin/sh\nsleep 30 &\nprintf '%s' \"$!\" > \"$GRAB_TEST_DESCENDANT_PID_FILE\"\nwait\n",
+        "#!/bin/sh\nsleep 30 &\nprintf '%s' \"$!\" > \"$KATCH_TEST_DESCENDANT_PID_FILE\"\nwait\n",
     )
     .unwrap();
     {
@@ -10696,7 +10696,7 @@ async fn group_quiescence_waits_until_all_descendants_exit() {
 
     let mut command = tokio::process::Command::new(&script);
     command
-        .env("GRAB_TEST_DESCENDANT_PID_FILE", &descendant_pid_file)
+        .env("KATCH_TEST_DESCENDANT_PID_FILE", &descendant_pid_file)
         .process_group(0);
     let mut child = command.spawn().expect("recorder process");
     let pgid = child.id().expect("recorder process id") as i32;
@@ -10760,7 +10760,7 @@ fn schema_env_once() {
     ONCE.call_once(|| {
         // SAFETY: CI runs --test-threads=1; no other thread reads these vars.
         unsafe {
-            std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
+            std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("KATCH_SCHEMA_DIR"));
             std::env::set_var("GSETTINGS_BACKEND", "memory");
         }
     });

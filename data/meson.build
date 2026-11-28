@@ -1,6 +1,6 @@
 desktop_file = i18n.merge_file(
-  input: 'io.github.linuxuser67.Grab.desktop.in',
-  output: 'io.github.linuxuser67.Grab.desktop',
+  input: 'com.dineshdevkota001.katch.desktop.in',
+  output: 'com.dineshdevkota001.katch.desktop',
   type: 'desktop',
   po_dir: '../po',
   install: true,
@@ -22,15 +22,15 @@ if appstreamcli.found()
   )
 endif
 
-install_data('io.github.linuxuser67.Grab.gschema.xml',
+install_data('com.dineshdevkota001.katch.gschema.xml',
   install_dir: get_option('datadir') / 'glib-2.0/schemas',
 )
 
 # D-Bus activation: required because the desktop file sets DBusActivatable=true.
 # Without this, launching from Shell/the app grid silently does nothing.
 configure_file(
-  input: 'io.github.linuxuser67.Grab.service.in',
-  output: 'io.github.linuxuser67.Grab.service',
+  input: 'com.dineshdevkota001.katch.service.in',
+  output: 'com.dineshdevkota001.katch.service',
   configuration: {'bindir': get_option('prefix') / get_option('bindir')},
   install_dir: get_option('datadir') / 'dbus-1' / 'services',
 )

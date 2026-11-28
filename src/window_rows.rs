@@ -156,7 +156,7 @@ pub(crate) fn picker_enter_confirms(page: &adw::NavigationPage, add_btn: &gtk4::
 }
 
 /// True only while the New Download card's form page owns navigation.
-/// Collection/torrent results must not stack picker pages over an active picker.
+/// Collection results must not stack picker pages over an active picker.
 pub(crate) fn form_is_visible(nav: &adw::NavigationView) -> bool {
     nav.visible_page_tag().as_deref() == Some("form")
 }
@@ -177,7 +177,7 @@ pub(crate) fn picker_header(
     trailing: Option<&gtk4::Widget>,
 ) -> (gtk4::Box, gtk4::Label) {
     let header = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
-    header.add_css_class("grab-picker-header");
+    header.add_css_class("katch-picker-header");
     header.set_margin_top(6);
     header.set_margin_bottom(6);
     header.set_margin_start(6);
@@ -373,8 +373,6 @@ pub(crate) enum RowMedia {
     Live,
     /// Audio-only video download.
     Audio,
-    /// Magnet link or .torrent file (peer-shared, hence the shared emblem).
-    Torrent,
     /// Ordinary video page.
     Video,
     /// Image gallery via gallery-dl.
@@ -401,7 +399,6 @@ impl RowMedia {
         match self {
             RowMedia::Live => "media-record-symbolic",
             RowMedia::Audio => "audio-headphones-symbolic",
-            RowMedia::Torrent => "network-workgroup-symbolic",
             RowMedia::Video => "video-display-symbolic",
             RowMedia::Gallery => "folder-pictures-symbolic",
             RowMedia::Image => "image-x-generic-symbolic",
@@ -449,7 +446,6 @@ fn file_media_for_extension(filename: &str) -> Option<RowMedia> {
 pub(crate) fn row_media(
     live: bool,
     audio_only: bool,
-    torrent: bool,
     page: bool,
     gallery: bool,
     filename: &str,
@@ -460,8 +456,6 @@ pub(crate) fn row_media(
         RowMedia::Live
     } else if audio_only {
         RowMedia::Audio
-    } else if torrent {
-        RowMedia::Torrent
     } else if page {
         RowMedia::Video
     } else {
@@ -1254,7 +1248,6 @@ pub(crate) fn build_row(
                 }
             )
         ),
-        crate::torrent::is_torrent(&item.url()),
         matches!(
             source,
             Some(
@@ -1274,7 +1267,6 @@ pub(crate) fn build_row(
     media_icon.update_property(&[gtk4::accessible::Property::Label(&match media {
         RowMedia::Live => gettext("Live recording"),
         RowMedia::Audio => gettext("Audio"),
-        RowMedia::Torrent => gettext("Torrent"),
         RowMedia::Video => gettext("Video"),
         RowMedia::Gallery => gettext("Gallery"),
         RowMedia::Image => gettext("Image"),
@@ -1968,7 +1960,7 @@ mod group_row_tests {
         gtk4::init().expect("gtk::init (run under Xvfb)");
         // SAFETY: this UI test runs in its own process before constructing GSettings.
         unsafe {
-            std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
+            std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("KATCH_SCHEMA_DIR"));
             std::env::set_var("GSETTINGS_BACKEND", "memory");
         }
 
@@ -2049,7 +2041,7 @@ mod group_row_tests {
         gtk4::init().expect("gtk::init (run under Xvfb)");
         // SAFETY: this UI test runs in its own process before constructing GSettings.
         unsafe {
-            std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
+            std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("KATCH_SCHEMA_DIR"));
             std::env::set_var("GSETTINGS_BACKEND", "memory");
         }
 

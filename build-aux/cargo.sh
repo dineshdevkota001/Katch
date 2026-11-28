@@ -14,9 +14,9 @@ cd "$src"
 # Meson passes its translated AppStream output so the embedded About dialog
 # and the installed metainfo use the same localized catalog.
 if [ "$#" -ge 4 ]; then
-  export GRAB_METAINFO_FILE="$4"
+  export KATCH_METAINFO_FILE="$4"
 else
-  unset GRAB_METAINFO_FILE
+  unset KATCH_METAINFO_FILE
 fi
 export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
 export PATH="$CARGO_HOME/bin:$PATH"
@@ -31,4 +31,4 @@ fi
 cargo build --offline --locked $profile_flag \
   ${CARGO_TARGET_DIR:+--target-dir "$CARGO_TARGET_DIR"}
 target_dir="${CARGO_TARGET_DIR:-$src/target}/$profile"
-cp "$target_dir/grab" "$out1"
+cp "$target_dir/katch" "$out1"

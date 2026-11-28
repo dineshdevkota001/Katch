@@ -44,7 +44,6 @@ mod runtime;
 mod settings;
 mod staged_file;
 mod subprocess_proxy;
-mod torrent;
 mod ui_util;
 mod update_cache;
 // gallery-dl: image galleries + fallback video downloads.
@@ -79,23 +78,23 @@ use gtk4::gio::prelude::*;
 use gtk4::{gio, glib};
 use libadwaita as adw;
 
-pub const APP_ID: &str = "io.github.linuxuser67.Grab";
+pub const APP_ID: &str = "com.dineshdevkota001.katch";
 
 /// Metainfo catalog for About, embedded: `from_appdata` reads GResource paths, and OUT_DIR is absent at runtime.
-static GRESOURCE_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/grab.gresource"));
+static GRESOURCE_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/katch.gresource"));
 
-/// Locale for translated UI: compiled .mo under prefix or GRAB_LOCALEDIR override; missing catalogs fall back to English.
+/// Locale for translated UI: compiled .mo under prefix or KATCH_LOCALEDIR override; missing catalogs fall back to English.
 fn init_locale() {
     // First existing dir wins (override, Flatpak /app, build prefix); missing dir falls back to English.
-    let compiled = env!("GRAB_LOCALEDIR").to_string();
-    let dir = std::env::var("GRAB_LOCALEDIR")
+    let compiled = env!("KATCH_LOCALEDIR").to_string();
+    let dir = std::env::var("KATCH_LOCALEDIR")
         .ok()
         .into_iter()
         .chain(["/app/share/locale".to_string(), compiled])
         .find(|d| std::path::Path::new(d).exists())
         .unwrap_or_default();
-    gettextrs::bindtextdomain("grab", dir).ok();
-    gettextrs::textdomain("grab").ok();
+    gettextrs::bindtextdomain("katch", dir).ok();
+    gettextrs::textdomain("katch").ok();
 }
 
 /// Whether `dir` provides our schema via explicit source (never the cached process-wide default).
@@ -114,7 +113,7 @@ fn ensure_schema_dir() {
         return;
     }
     // Compile-time dir exists only for `cargo run`; fallback is the install tree of this binary (tarball works anywhere).
-    let mut candidates = vec![env!("GRAB_SCHEMA_DIR").to_string()];
+    let mut candidates = vec![env!("KATCH_SCHEMA_DIR").to_string()];
     if let Ok(exe) = std::env::current_exe()
         && let Some(prefix) = exe.parent().and_then(|b| b.parent())
     {

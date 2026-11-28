@@ -1123,7 +1123,7 @@ pub(crate) fn validate_secure_dir(_dir: &std::path::Path) -> bool {
     true
 }
 
-/// Private 0700 staging dir for cookie files: `$XDG_RUNTIME_DIR/grab-cookies`,
+/// Private 0700 staging dir for cookie files: `$XDG_RUNTIME_DIR/katch-cookies`,
 /// or `$XDG_CACHE_HOME`/`~/.cache` when unavailable. Shared by the handoff
 /// receiver and cookie exports; tightens an existing merely-readable dir so a
 /// 0755 leftover cannot expose staged file names.
@@ -1135,7 +1135,7 @@ pub(crate) fn cookie_staging_dir() -> Option<PathBuf> {
             _ => PathBuf::from(std::env::var_os("HOME")?).join(".cache"),
         },
     };
-    let dir = base.join("grab-cookies");
+    let dir = base.join("katch-cookies");
     // Ensure the parent exists (e.g., ~/.cache may not exist yet).
     if let Some(parent) = dir.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -1662,7 +1662,7 @@ mod tests {
     fn proxy_test_settings() -> gtk4::gio::Settings {
         // SAFETY: single-threaded setup phase (cargo runs with --test-threads=1).
         unsafe {
-            std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
+            std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("KATCH_SCHEMA_DIR"));
             std::env::set_var("GSETTINGS_BACKEND", "memory");
         }
         gtk4::gio::Settings::new(crate::APP_ID)

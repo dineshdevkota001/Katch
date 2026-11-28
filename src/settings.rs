@@ -19,15 +19,6 @@ pub mod key {
     pub const SHOW_NOTIFICATIONS: &str = "show-notifications";
     pub const NOTIFY_BACKGROUND: &str = "notify-background";
     pub const INHIBIT_SUSPEND: &str = "inhibit-suspend";
-    pub const TORRENT_SEED_FINISHED: &str = "torrent-seed-finished";
-    pub const TORRENT_DHT: &str = "torrent-dht";
-    pub const TORRENT_UPLOAD_LIMIT: &str = "torrent-upload-limit";
-    pub const TORRENT_SEED_RATIO: &str = "torrent-seed-ratio";
-    pub const TORRENT_SEED_TIME: &str = "torrent-seed-time";
-    pub const TORRENT_BLOCKLIST_URL: &str = "torrent-blocklist-url";
-    pub const TORRENT_LSD: &str = "torrent-lsd";
-    pub const TORRENT_LISTEN_PORT: &str = "torrent-listen-port";
-    pub const TORRENT_UPNP: &str = "torrent-upnp";
     pub const VIDEO_QUALITY: &str = "video-quality";
     pub const VIDEO_CODEC_PRIORITY: &str = "video-codec-priority";
     pub const SUBTITLE_LANGUAGE: &str = "subtitle-language";
@@ -101,36 +92,6 @@ impl AppSettings {
     }
     pub fn inhibit_suspend(&self) -> bool {
         self.0.boolean(key::INHIBIT_SUSPEND)
-    }
-    pub fn torrent_seed_finished(&self) -> bool {
-        self.0.boolean(key::TORRENT_SEED_FINISHED)
-    }
-    pub fn torrent_dht(&self) -> bool {
-        self.0.boolean(key::TORRENT_DHT)
-    }
-    pub fn torrent_upload_limit(&self) -> String {
-        self.0.string(key::TORRENT_UPLOAD_LIMIT).to_string()
-    }
-    pub fn torrent_seed_ratio(&self) -> f64 {
-        self.0.double(key::TORRENT_SEED_RATIO)
-    }
-    pub fn torrent_seed_time(&self) -> i32 {
-        self.0.int(key::TORRENT_SEED_TIME)
-    }
-    pub fn torrent_blocklist_url(&self) -> String {
-        self.0.string(key::TORRENT_BLOCKLIST_URL).to_string()
-    }
-    /// Local Service Discovery: find peers on the local network.
-    pub fn torrent_lsd(&self) -> bool {
-        self.0.boolean(key::TORRENT_LSD)
-    }
-    /// Listen port for incoming torrent connections. 0 = disabled.
-    pub fn torrent_listen_port(&self) -> i32 {
-        self.0.int(key::TORRENT_LISTEN_PORT)
-    }
-    /// UPnP port forwarding for the torrent listen port.
-    pub fn torrent_upnp(&self) -> bool {
-        self.0.boolean(key::TORRENT_UPNP)
     }
     // Read by the New Download video step (per-download defaults).
     pub fn video_quality(&self) -> String {

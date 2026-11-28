@@ -4,7 +4,7 @@
 use crate::content_range::{ParsedContentRange, parse_content_range};
 use crate::download_net::DownloadOptions;
 use crate::download_pieces::{SegmentState, plan_pieces};
-use crate::download_rate::{live_rate_limit, pace_chunk, parse_rate, progress_msg};
+use crate::download_rate::{live_rate_limit, pace_chunk, progress_msg};
 use crate::engine_msg::{DEST_EXISTS, EngineMsg};
 use crate::file_names::{PIECE_MIN, piece_len, sane_filename};
 use crate::runtime::lock_recover;
@@ -1066,14 +1066,6 @@ async fn attempt_once(
         };
     }
 }
-/// Re-apply both torrent speed caps from settings (editing one key must never clear the other).
-pub(crate) fn apply_torrent_limits(s: &crate::settings::AppSettings) {
-    crate::torrent::apply_live_limits(
-        parse_rate(s.speed_limit().trim()),
-        parse_rate(s.torrent_upload_limit().trim()),
-    );
-}
-
 /// Shrink `path` to the longest completed piece prefix before single-stream resume.
 ///
 /// If the bitmap overstates the bytes that survived on disk, reset the file to zero.

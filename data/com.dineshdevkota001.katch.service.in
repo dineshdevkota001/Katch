@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=com.dineshdevkota001.katch
+Exec=@bindir@/katch

@@ -1,13 +1,13 @@
-# Grab
+# Katch
 
 <p align="center">
-  <a href="https://flatpark.org/apps/io.github.linuxuser67.Grab/"><img src="assets/badges/get-it-on-flatpark.svg" alt="Get it on FlatPark" height="56"></a>
+  <a href="https://flatpark.org/apps/com.dineshdevkota001.katch/"><img src="assets/badges/get-it-on-flatpark.svg" alt="Get it on FlatPark" height="56"></a>
   <a href="https://github.com/Linuxuser67/Grab/releases/latest"><img src="assets/badges/github-releases.svg" alt="Download the latest stable release from GitHub" height="56"></a>
 </p>
 
-**A download manager for GNOME.**
+**A download manager for KDE.**
 
-Download files, videos, music, image galleries, torrents, and live streams from one focused app.
+Download files, videos, music, image galleries, and live streams from one focused app.
 
 ![Grab showing active downloads and a live recording](screenshots/dark-live.png)
 
@@ -16,10 +16,9 @@ Download files, videos, music, image galleries, torrents, and live streams from 
 - **Download faster** — download large files efficiently and resume interrupted downloads.
 - **Save videos and music** — use [yt-dlp](https://github.com/yt-dlp/yt-dlp) to extract media from supported websites.
 - **Download galleries** — use [gallery-dl](https://codeberg.org/mikf/gallery-dl) to save images and collections from supported sites.
-- **Manage torrents** — add magnet links or torrent files, choose the files you need, and control seeding.
 - **Record live streams** — capture streams while they are still broadcasting.
 - **Send downloads from your browser** — use the companion extension with Firefox and Chromium-based browsers.
-- **Stay in your flow** — a clean, keyboard-friendly interface made for the GNOME desktop.
+- **Stay in your flow** — a clean, keyboard-friendly interface made for the KDE desktop.
 
 ## Supported websites
 
@@ -32,13 +31,13 @@ These lists are maintained by the upstream projects and can change over time. A 
 
 ## Screenshots
 
-| Downloads | Torrents |
-|---|---|
-| ![Active downloads](screenshots/dark-downloads.png) | ![Torrent download](screenshots/dark-torrent.png) |
+| Downloads |
+|---|
+| ![Active downloads](screenshots/dark-downloads.png) |
 
 ![Add a download and choose a media format](screenshots/dark-new-download.png)
 
-## Get Grab
+## Get Katch
 
 [Browse the latest releases](https://github.com/Linuxuser67/Grab/releases)
 

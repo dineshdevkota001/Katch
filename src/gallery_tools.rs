@@ -163,7 +163,7 @@ async fn latest_gallerydl_asset() -> Option<(String, Option<String>, String)> {
     let handle = crate::runtime::tokio_rt().spawn(async move {
         let client = crate::download_net::tool_client_builder_proxied()
             .ok()?
-            .user_agent(concat!("Grab/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Katch/", env!("CARGO_PKG_VERSION")))
             .build()
             .ok()?;
         let response = client
@@ -263,7 +263,7 @@ mod tests {
     #[tokio::test]
     async fn gallerydl_version_uses_shared_single_flight_cache() {
         let base = std::env::temp_dir().join(format!(
-            "grab-gallery-version-{}-{}",
+            "katch-gallery-version-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

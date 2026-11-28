@@ -1,4 +1,4 @@
-//! Progress-line parsing: the `[Grab];` template model, merge/leg detectors
+//! Progress-line parsing: the `[Katch];` template model, merge/leg detectors
 //! and pump helpers. Leaf module (no crate deps).
 
 /// Progress reports are throttled to this many bytes between row updates, so
@@ -21,7 +21,7 @@ pub(crate) struct YtProgress {
 }
 
 pub(crate) fn parse_ytdlp_template(line: &str) -> Option<YtProgress> {
-    let rest = line.strip_prefix("[Grab];")?;
+    let rest = line.strip_prefix("[Katch];")?;
     let mut f = rest.split(';');
     let status = f.next()?;
     // "error" lines carry no usable counts; finished lines do.
@@ -355,13 +355,13 @@ pub(crate) fn last_error_line(output: &str, fallback: &str) -> String {
 mod playlist_event_tests {
     use super::{YtdlpPlaylistEvent, parse_ytdlp_playlist_event};
 
-    const MARKER: &str = "@GRAB:testnonce:";
+    const MARKER: &str = "@KATCH:testnonce:";
 
     #[test]
     fn rejects_events_from_other_invocations_and_unscoped_output() {
         assert_eq!(
             parse_ytdlp_playlist_event(
-                "@GRAB:othernonce:DONE\t\"abc123\"\t4\t\"/tmp/a.mp4\"",
+                "@KATCH:othernonce:DONE\t\"abc123\"\t4\t\"/tmp/a.mp4\"",
                 MARKER,
             ),
             None
@@ -376,7 +376,7 @@ mod playlist_event_tests {
     fn parses_tagged_playlist_file_events() {
         assert_eq!(
             parse_ytdlp_playlist_event(
-                "@GRAB:testnonce:START\t\"abc123\"\t4\t\"/tmp/004 - title.mp4\"",
+                "@KATCH:testnonce:START\t\"abc123\"\t4\t\"/tmp/004 - title.mp4\"",
                 MARKER
             ),
             Some(YtdlpPlaylistEvent::Started {
@@ -387,7 +387,7 @@ mod playlist_event_tests {
         );
         assert_eq!(
             parse_ytdlp_playlist_event(
-                "@GRAB:testnonce:PROGRESS\t\"abc123\"\t4\t\"downloading\"\t512\t1024\t\"NA\"",
+                "@KATCH:testnonce:PROGRESS\t\"abc123\"\t4\t\"downloading\"\t512\t1024\t\"NA\"",
                 MARKER
             ),
             Some(YtdlpPlaylistEvent::Progress {
@@ -399,7 +399,7 @@ mod playlist_event_tests {
         );
         assert_eq!(
             parse_ytdlp_playlist_event(
-                "@GRAB:testnonce:DONE\t\"abc123\"\t4\t\"/tmp/a;final.mp4\"",
+                "@KATCH:testnonce:DONE\t\"abc123\"\t4\t\"/tmp/a;final.mp4\"",
                 MARKER
             ),
             Some(YtdlpPlaylistEvent::Finished {
@@ -410,7 +410,7 @@ mod playlist_event_tests {
         );
         assert_eq!(
             parse_ytdlp_playlist_event(
-                "@GRAB:testnonce:PROGRESS\t\"abc123\"\t4\t\"error\"\t\"NA\"\t\"NA\"\t\"NA\"",
+                "@KATCH:testnonce:PROGRESS\t\"abc123\"\t4\t\"error\"\t\"NA\"\t\"NA\"\t\"NA\"",
                 MARKER
             ),
             None
@@ -421,7 +421,7 @@ mod playlist_event_tests {
     fn json_fields_preserve_delimiters_and_escaped_newlines() {
         assert_eq!(
             parse_ytdlp_playlist_event(
-                r#"@GRAB:testnonce:START	"extractor;id;with;semicolons"	7	"/tmp/title; with \"quotes\"\ncontinued.mp4""#,
+                r#"@KATCH:testnonce:START	"extractor;id;with;semicolons"	7	"/tmp/title; with \"quotes\"\ncontinued.mp4""#,
                 MARKER
             ),
             Some(YtdlpPlaylistEvent::Started {
@@ -448,7 +448,7 @@ mod playlist_event_tests {
     #[test]
     fn playlist_progress_uses_float_estimate_when_exact_total_is_unknown() {
         let event = [
-            "@GRAB:testnonce:PROGRESS",
+            "@KATCH:testnonce:PROGRESS",
             r#""abc123""#,
             "4",
             r#""downloading""#,
@@ -473,13 +473,13 @@ mod playlist_event_tests {
     fn rejects_malformed_json_and_invalid_indices() {
         assert_eq!(
             parse_ytdlp_playlist_event(
-                "@GRAB:testnonce:START\t\"abc123\"\t\"not-an-index\"\t\"file.mp4\"",
+                "@KATCH:testnonce:START\t\"abc123\"\t\"not-an-index\"\t\"file.mp4\"",
                 MARKER
             ),
             None
         );
         assert_eq!(
-            parse_ytdlp_playlist_event("@GRAB:testnonce:DONE\t\"abc123\"\t4\tnot-json", MARKER),
+            parse_ytdlp_playlist_event("@KATCH:testnonce:DONE\t\"abc123\"\t4\tnot-json", MARKER),
             None
         );
     }

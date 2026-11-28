@@ -15,12 +15,12 @@ impl DownloadManager {
     pub(super) fn queue_file() -> std::path::PathBuf {
         // Test seam only: release builds always use the real location, so a crafted launcher environment can never redirect queue state.
         if cfg!(debug_assertions)
-            && let Some(p) = std::env::var_os("GRAB_QUEUE_FILE")
+            && let Some(p) = std::env::var_os("KATCH_QUEUE_FILE")
         {
             return std::path::PathBuf::from(p);
         }
         let mut dir = glib::user_data_dir();
-        dir.push("grab");
+        dir.push("katch");
         dir.join("queue.json")
     }
 
@@ -198,7 +198,6 @@ impl DownloadManager {
                     continue;
                 }
                 let segments = self.segment_state.borrow().get(&it.id()).cloned();
-                let selected_files = crate::torrent::get_selection(&it.url().to_string());
                 // Empty means "no folder tracked": omit it so old files stay clean and old app versions keep reading new ones.
                 let output_dir = it.output_dir().to_string();
                 let output_dir = (!output_dir.is_empty()).then_some(output_dir);
@@ -220,7 +219,7 @@ impl DownloadManager {
                     status: it.status(),
                     progress: it.progress(),
                     segments,
-                    selected_files,
+                    selected_files: None,
                     output_dir,
                     video_source,
                     started: Some(self.started.borrow().contains(&it.id())),
@@ -373,7 +372,7 @@ mod referrer_persistence_tests {
             42,
             "https://gallery.example.test/collection",
             "Collection",
-            "/tmp/grab-gallery-referrer-persistence",
+            "/tmp/katch-gallery-referrer-persistence",
         );
         item.set_referer(
             "https://source.example.test/watch/private?token=must-not-persist#player".to_string(),
@@ -393,7 +392,7 @@ mod referrer_persistence_tests {
                 title: "Collection".to_string(),
                 file_count: Some(1),
                 dest_dir: std::path::PathBuf::from(
-                    "/tmp/grab-gallery-referrer-persistence/Collection",
+                    "/tmp/katch-gallery-referrer-persistence/Collection",
                 ),
                 filter: crate::gallery_argv::GalleryFilter::All,
                 cookies_browser: "none".to_string(),

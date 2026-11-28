@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 /// Navigation, queue ownership, and destination state shared by file pickers.
 ///
-/// Scheduling is deliberately kept by each picker: torrent selection retains a
-/// live `Cell`, while a gallery enumeration captures a timestamp snapshot.
+/// Scheduling is deliberately kept by each picker: a gallery enumeration
+/// captures a timestamp snapshot.
 pub(crate) struct PickerContext<'a> {
     pub nav: &'a adw::NavigationView,
     pub manager: Rc<DownloadManager>,

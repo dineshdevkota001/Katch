@@ -19,9 +19,9 @@
 //! (`extension-pairing` in its config dir) that the user copies from
 //! Preferences into the extension. With it:
 //! - `GET /hello?n=<nonce>` proves Grab knows the secret
-//!   (`HMAC(secret, "grab-server\0" || nonce)`), so the extension can refuse to
+//!   (`HMAC(secret, "katch-server\0" || nonce)`), so the extension can refuse to
 //!   talk to an impostor before sending anything sensitive;
-//! - `POST /add` carries `X-Grab-Token = HMAC(secret, "grab-client\0" || body)`.
+//! - `POST /add` carries `X-Katch-Token = HMAC(secret, "katch-client\0" || body)`.
 //! - Every paired `POST /add` includes a millisecond timestamp and 128-bit
 //!   nonce in its signed body. The timestamp has a two-minute clock-skew window
 //!   and each nonce may be used only once, preventing a captured POST from being
@@ -94,8 +94,8 @@ const MAX_CAPTION_LANGUAGE_BYTES: usize = 35;
 // --- Pairing ---------------------------------------------------------------
 
 const SECRET_LEN: usize = 32;
-const SERVER_CONTEXT: &[u8] = b"grab-server\0";
-const CLIENT_CONTEXT: &[u8] = b"grab-client\0";
+const SERVER_CONTEXT: &[u8] = b"katch-server\0";
+const CLIENT_CONTEXT: &[u8] = b"katch-client\0";
 const HLS_INSPECTION_CONTEXT: &[u8] = b"grab-inspect-hls\0";
 const HANDOFF_CLOCK_SKEW_MS: u64 = 120_000;
 const MAX_RECENT_HANDOFF_NONCES: usize = 4096;
@@ -334,7 +334,7 @@ impl Pairing {
         )
     }
 
-    /// Constant-time check of an `X-Grab-Token` over the standard handoff context.
+    /// Constant-time check of an `X-Katch-Token` over the standard handoff context.
     fn verify_token(&self, body: &[u8], token_hex: &str) -> bool {
         self.verify_token_with_context(CLIENT_CONTEXT, body, token_hex)
     }
@@ -483,13 +483,13 @@ fn write_secret(path: &Path, secret: &[u8; SECRET_LEN]) -> std::io::Result<()> {
     std::fs::File::open(dir)?.sync_all()
 }
 
-/// Where the secret lives: `$XDG_CONFIG_HOME/grab/extension-pairing`.
+/// Where the secret lives: `$XDG_CONFIG_HOME/katch/extension-pairing`.
 pub(crate) fn pairing_path() -> Option<PathBuf> {
     let base = match std::env::var_os("XDG_CONFIG_HOME") {
         Some(s) if !s.is_empty() => PathBuf::from(s),
         _ => PathBuf::from(std::env::var_os("HOME")?).join(".config"),
     };
-    Some(base.join("grab").join("extension-pairing"))
+    Some(base.join("katch").join("extension-pairing"))
 }
 
 static PAIRING: OnceLock<Arc<Pairing>> = OnceLock::new();
@@ -2074,7 +2074,7 @@ fn cookie_report_response(accepted: usize, status: StatusCode, pairing_stale: bo
     let mut response = status.into_response();
     response
         .headers_mut()
-        .insert("x-grab-cookies-accepted", value);
+        .insert("x-katch-cookies-accepted", value);
     if pairing_stale {
         response
             .headers_mut()
@@ -2393,7 +2393,7 @@ mod tests {
         Server { port, rx }
     }
 
-    /// `X-Grab-Token` value signed for the supplied request context.
+    /// `X-Katch-Token` value signed for the supplied request context.
     fn token_with_context(body: &str, context: &[u8]) -> String {
         let mac = Pairing::from_secret(TEST_SECRET).mac(context, body.as_bytes());
         hex_encode(&mac.finalize().into_bytes())
@@ -2510,7 +2510,7 @@ mod tests {
         let headers = [
             ("Host", host.as_str()),
             JSON,
-            ("X-Grab-Token", token_value.as_str()),
+            ("X-Katch-Token", token_value.as_str()),
         ];
         let response = request_with_target(srv.port, "/inspect-hls", &headers, &body).await;
 
@@ -2599,7 +2599,7 @@ mod tests {
         let headers = [
             ("Host", host.as_str()),
             JSON,
-            ("X-Grab-Token", token_value.as_str()),
+            ("X-Katch-Token", token_value.as_str()),
         ];
         let response = request_with_target(srv.port, "/inspect-hls", &headers, &body).await;
 
@@ -2623,7 +2623,7 @@ mod tests {
         let headers = [
             ("Host", host.as_str()),
             JSON,
-            ("X-Grab-Token", token_value.as_str()),
+            ("X-Katch-Token", token_value.as_str()),
         ];
         let response = request_with_target(srv.port, "/inspect-hls", &headers, &body).await;
 
@@ -2646,7 +2646,7 @@ mod tests {
         let headers = [
             ("Host", host.as_str()),
             JSON,
-            ("X-Grab-Token", token_value.as_str()),
+            ("X-Katch-Token", token_value.as_str()),
         ];
         let response = request_with_target(srv.port, "/inspect-hls", &headers, &body).await;
 
@@ -2685,7 +2685,7 @@ mod tests {
             let headers = [
                 ("Host", host.as_str()),
                 JSON,
-                ("X-Grab-Token", token_value.as_str()),
+                ("X-Katch-Token", token_value.as_str()),
             ];
             let response = request_with_target(srv.port, "/inspect-hls", &headers, &body).await;
             assert_eq!(status(&response), "400", "{url}: {response}");
@@ -3497,14 +3497,14 @@ mod tests {
         let tok = token(body);
         let r = request(
             srv.port,
-            &[("Host", &host), ("X-Grab-Token", &tok), JSON],
+            &[("Host", &host), ("X-Katch-Token", &tok), JSON],
             body,
         )
         .await;
         assert_eq!(status(&r), "200", "{r}");
         assert!(
             r.to_ascii_lowercase()
-                .contains("x-grab-cookies-accepted: 1"),
+                .contains("x-katch-cookies-accepted: 1"),
             "response must report the one cookie that was staged: {r}"
         );
         let handoff = srv.rx.recv().await.expect("handoff");
@@ -3539,14 +3539,14 @@ mod tests {
         let tok = token(body);
         let r = request(
             srv.port,
-            &[("Host", &host), ("X-Grab-Token", &tok), JSON],
+            &[("Host", &host), ("X-Katch-Token", &tok), JSON],
             body,
         )
         .await;
         assert_eq!(status(&r), "200", "{r}");
         assert!(
             r.to_ascii_lowercase()
-                .contains("x-grab-cookies-accepted: 0"),
+                .contains("x-katch-cookies-accepted: 0"),
             "a cookie rejected by domain validation must be reported: {r}"
         );
         let handoff = srv.rx.recv().await.expect("handoff");
@@ -3569,7 +3569,7 @@ mod tests {
         let tok = token(body);
         let r = request(
             srv.port,
-            &[("Host", &host), ("X-Grab-Token", &tok), JSON],
+            &[("Host", &host), ("X-Katch-Token", &tok), JSON],
             body,
         )
         .await;
@@ -3585,7 +3585,7 @@ mod tests {
         let tok2 = token(body2);
         let r2 = request(
             srv.port,
-            &[("Host", &host), ("X-Grab-Token", &tok2), JSON],
+            &[("Host", &host), ("X-Katch-Token", &tok2), JSON],
             body2,
         )
         .await;
@@ -3641,7 +3641,7 @@ mod tests {
         let tok = token(body);
         let r = request(
             srv.port,
-            &[("Host", &host), ("X-Grab-Token", &tok), JSON],
+            &[("Host", &host), ("X-Katch-Token", &tok), JSON],
             body,
         )
         .await;
@@ -3658,7 +3658,7 @@ mod tests {
         let tok = token(body);
         let r = request(
             srv.port,
-            &[("Host", &host), ("X-Grab-Token", &tok), JSON],
+            &[("Host", &host), ("X-Katch-Token", &tok), JSON],
             body,
         )
         .await;
@@ -3680,7 +3680,7 @@ mod tests {
         let tok = token(body);
         let r = request(
             srv.port,
-            &[("Host", &host), ("X-Grab-Token", &tok), JSON],
+            &[("Host", &host), ("X-Katch-Token", &tok), JSON],
             body,
         )
         .await;
@@ -3915,7 +3915,7 @@ mod tests {
         let tok = token(body);
         let r = request(
             srv.port,
-            &[("Host", &host), ("X-Grab-Token", &tok), JSON],
+            &[("Host", &host), ("X-Katch-Token", &tok), JSON],
             body,
         )
         .await;
@@ -3927,7 +3927,7 @@ mod tests {
         let tok2 = token(body2);
         let r = request(
             srv.port,
-            &[("Host", &host), ("X-Grab-Token", &tok2), JSON],
+            &[("Host", &host), ("X-Katch-Token", &tok2), JSON],
             body2,
         )
         .await;
@@ -4064,7 +4064,7 @@ mod tests {
                     "/add",
                     &[
                         ("Host", request_host.as_str()),
-                        ("X-Grab-Token", signed.as_str()),
+                        ("X-Katch-Token", signed.as_str()),
                         JSON,
                     ],
                     &request_body,
@@ -4096,7 +4096,7 @@ mod tests {
                 "/add",
                 &[
                     ("Host", request_host.as_str()),
-                    ("X-Grab-Token", signed.as_str()),
+                    ("X-Katch-Token", signed.as_str()),
                     JSON,
                 ],
                 &request_body,
@@ -4212,7 +4212,7 @@ mod tests {
                     "/add",
                     &[
                         ("Host", request_host.as_str()),
-                        ("X-Grab-Token", signed.as_str()),
+                        ("X-Katch-Token", signed.as_str()),
                         JSON,
                     ],
                     &request_body,
@@ -4253,7 +4253,7 @@ mod tests {
             "/add",
             &[
                 ("Host", host.as_str()),
-                ("X-Grab-Token", signed.as_str()),
+                ("X-Katch-Token", signed.as_str()),
                 JSON,
             ],
             &body,
@@ -4272,7 +4272,7 @@ mod tests {
                 "/add",
                 &[
                     ("Host", request_host.as_str()),
-                    ("X-Grab-Token", signed_token.as_str()),
+                    ("X-Katch-Token", signed_token.as_str()),
                     JSON,
                 ],
                 &request_body,
@@ -4306,7 +4306,7 @@ mod tests {
         let fill_token = token(&fill_body);
         let fill_headers = [
             ("Host", host.as_str()),
-            ("X-Grab-Token", fill_token.as_str()),
+            ("X-Katch-Token", fill_token.as_str()),
             JSON,
         ];
         let accepted = request_to(srv.port, "POST", "/add", &fill_headers, &fill_body).await;
@@ -4322,7 +4322,7 @@ mod tests {
         let signed = token(&body);
         let headers = [
             ("Host", host.as_str()),
-            ("X-Grab-Token", signed.as_str()),
+            ("X-Katch-Token", signed.as_str()),
             JSON,
         ];
 
@@ -4341,7 +4341,7 @@ mod tests {
                 "/add",
                 &[
                     ("Host", request_host.as_str()),
-                    ("X-Grab-Token", signed_token.as_str()),
+                    ("X-Katch-Token", signed_token.as_str()),
                     JSON,
                 ],
                 &request_body,
@@ -4510,7 +4510,7 @@ mod tests {
             request_with_target(
                 port,
                 "/add?confirm=1",
-                &[("Host", &h2), ("X-Grab-Token", &tok), JSON],
+                &[("Host", &h2), ("X-Katch-Token", &tok), JSON],
                 body,
             )
             .await
@@ -4541,7 +4541,7 @@ mod tests {
             request_with_target(
                 port,
                 "/add?confirm=1",
-                &[("Host", &h2), ("X-Grab-Token", &tok), JSON],
+                &[("Host", &h2), ("X-Katch-Token", &tok), JSON],
                 body,
             )
             .await
@@ -4613,7 +4613,7 @@ mod tests {
             request_with_target(
                 port,
                 "/add?confirm=1",
-                &[("Host", &h2), ("X-Grab-Token", &tok), JSON],
+                &[("Host", &h2), ("X-Katch-Token", &tok), JSON],
                 body,
             )
             .await
@@ -4642,7 +4642,7 @@ mod tests {
         let tok = token(body);
         let r = request(
             srv.port,
-            &[("Host", &host), ("X-Grab-Token", &tok), JSON],
+            &[("Host", &host), ("X-Katch-Token", &tok), JSON],
             body,
         )
         .await;
@@ -4808,7 +4808,7 @@ mod tests {
         let tok = token(BODY);
         let r = request(
             srv.port,
-            &[("Host", &host), ("X-Grab-Token", &tok), JSON],
+            &[("Host", &host), ("X-Katch-Token", &tok), JSON],
             BODY,
         )
         .await;
@@ -4877,7 +4877,7 @@ mod tests {
 
     async fn signed_add(port: u16, host: &str, body: &str) -> String {
         let tok = token(body);
-        request(port, &[("Host", host), ("X-Grab-Token", &tok), JSON], body).await
+        request(port, &[("Host", host), ("X-Katch-Token", &tok), JSON], body).await
     }
 
     #[test]
@@ -4941,7 +4941,7 @@ mod tests {
                 "/add",
                 &[
                     ("Host", &request_host),
-                    ("X-Grab-Token", "invalid-token"),
+                    ("X-Katch-Token", "invalid-token"),
                     JSON,
                 ],
                 &body,
@@ -4987,7 +4987,7 @@ mod tests {
                 "/add",
                 &[
                     ("Host", &request_host),
-                    ("X-Grab-Token", &token_value),
+                    ("X-Katch-Token", &token_value),
                     JSON,
                 ],
                 &body,

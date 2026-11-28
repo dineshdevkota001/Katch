@@ -1,12 +1,12 @@
 //! Inline New Download card: the whole add flow (link probing, the media
-//! format selector, the playlist and torrent pickers) as a card pinned under
+//! format selector, and playlist pickers) as a card pinned under
 //! the header instead of a standalone dialog.
 //!
 //! The header `+` button (and the empty-state button, the `add-download`
 //! action, and application-open URLs) reveal one card at the top of the main
 //! window; the queue stays usable underneath. The card holds an
-//! [`adw::NavigationView`]: the form page plus right-sliding playlist and
-//! multi-file torrent picker pages (the gallery picker page is built in
+//! [`adw::NavigationView`]: the form page plus right-sliding playlist
+//! picker pages (the gallery picker page is built in
 //! inline_gallery.rs). Cancel, Escape, or a successful enqueue
 //! collapses the card and resets the form, so reopening always starts fresh.
 //!
@@ -71,7 +71,7 @@ impl PublicHostLeaseScope {
 
 type PublicHostLeases = Rc<RefCell<PublicHostLeaseScope>>;
 
-const PLAYLIST_FORMAT_PICKER_CLASS: &str = "grab-playlist-format-picker";
+const PLAYLIST_FORMAT_PICKER_CLASS: &str = "katch-playlist-format-picker";
 
 /// Card-owned lifetime for a playlist picker: selected children retain the
 /// card's guarded-host scope until queue rows take over their own references.
@@ -96,26 +96,6 @@ impl Drop for AbortTaskOnDrop {
     }
 }
 
-/// Own one torrent-picker flow at a time. The file dialog is asynchronous, so
-/// a second click can otherwise start another parse before the first enqueue.
-struct TorrentPickerGuard(Rc<Cell<bool>>);
-
-impl TorrentPickerGuard {
-    fn acquire(in_flight: &Rc<Cell<bool>>) -> Option<Self> {
-        if in_flight.replace(true) {
-            None
-        } else {
-            Some(Self(Rc::clone(in_flight)))
-        }
-    }
-}
-
-impl Drop for TorrentPickerGuard {
-    fn drop(&mut self) {
-        self.0.set(false);
-    }
-}
-
 /// Where a submit came from: Enter, the Add button or tick icon, or auto-add.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SubmitSource {
@@ -137,38 +117,6 @@ impl SubmitSource {
     const fn automatically_enqueues_manifest(self) -> bool {
         matches!(self, Self::Auto)
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MagnetResolutionAction {
-    OpenPicker,
-    QueueAll,
-}
-
-fn magnet_resolution_action(source: SubmitSource, file_count: usize) -> MagnetResolutionAction {
-    if matches!(source, SubmitSource::SelectFiles)
-        || (file_count > 1 && !matches!(source, SubmitSource::Button))
-    {
-        MagnetResolutionAction::OpenPicker
-    } else {
-        MagnetResolutionAction::QueueAll
-    }
-}
-
-/// Multi-file torrent picker opener: file name, raw bytes, parsed entries.
-type TorrentPickerOpener = Rc<dyn Fn(String, Vec<u8>, Vec<crate::torrent::TorrentFileEntry>)>;
-
-#[derive(Clone)]
-enum TorrentPickerSource {
-    File { bytes: Vec<u8> },
-    Magnet { url: String },
-}
-
-/// Resolved torrent payload shown by the picker.
-struct TorrentPickerSelection {
-    file_name: String,
-    source: TorrentPickerSource,
-    entries: Vec<crate::torrent::TorrentFileEntry>,
 }
 
 /// Lowercase hex SHA-256 of a pasted link: what the "paste once" check stores
@@ -422,9 +370,6 @@ const AUTO_ADD_LOOKUP_DEBOUNCE: std::time::Duration = std::time::Duration::from_
 fn should_auto_add_lookup(auto_add_enabled: bool, url: &str) -> bool {
     if !auto_add_enabled {
         return false;
-    }
-    if url.starts_with("magnet:?") {
-        return true;
     }
     url::Url::parse(url).is_ok_and(|parsed| {
         matches!(parsed.scheme(), "http" | "https")
@@ -2157,7 +2102,7 @@ fn push_playlist_items_page(
     queue_all: bool,
 ) {
     // Only the form opens a picker: auto-add can resolve a playlist while the
-    // user is already in the gallery or torrent picker, and a second page
+    // user is already in the gallery picker, and a second page
     // would stack on it.
     if !crate::window_rows::form_is_visible(nav) {
         return;
@@ -2330,265 +2275,6 @@ fn push_playlist_items_page(
     }
 }
 
-/// Torrent intake presents a selection page when the user explicitly requests one.
-fn push_torrent_picker_page(
-    context: PickerContext<'_>,
-    scheduled_at: Rc<Cell<Option<i64>>>,
-    selection: TorrentPickerSelection,
-) {
-    let PickerContext {
-        nav,
-        manager,
-        dest_dir,
-        close_card,
-    } = context;
-    let TorrentPickerSelection {
-        file_name,
-        source,
-        entries,
-    } = selection;
-    if !crate::window_rows::form_is_visible(nav) {
-        return;
-    }
-
-    // The file count lives in the compact header; the group needs no title.
-    let file_count = ngettext("{} file", "{} files", entries.len() as u32)
-        .replace("{}", &entries.len().to_string());
-    // Rows carry the display path; the old pill loop never rendered the
-    // size sub either.
-    let titles = entries
-        .iter()
-        .map(|e| e.display_path.clone())
-        .collect::<Vec<_>>();
-    let grid = GalleryGrid::new();
-    grid.append(&titles);
-
-    let list_box = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .spacing(6)
-        .build();
-    // HIG padding between the grid and the scrolled viewport edges.
-    list_box.set_margin_top(12);
-    list_box.set_margin_bottom(12);
-    list_box.set_margin_start(12);
-    list_box.set_margin_end(12);
-    // Same natural-height, capped-scrolling behavior as the playlist picker;
-    // captions stay outside the scroll area.
-    list_box.append(grid.widget());
-    let error_caption = gtk4::Label::builder()
-        .label("")
-        .css_classes(["error", "caption"])
-        .halign(gtk4::Align::Start)
-        .visible(false)
-        .build();
-    list_box.append(&error_caption);
-
-    let toolbar = adw::ToolbarView::new();
-    // Same compact header as the playlist picker: back + file name + count.
-    let (header, _count_label) = picker_header(nav, &file_name, &file_count, None);
-    toolbar.add_top_bar(&header);
-    toolbar.set_content(Some(&list_box));
-    // HIG selection mode: the selection's actions live in a bottom
-    // action bar, not the header. Back pops the page (cancels).
-    let (action_bar, select_all_btn, select_none_btn, add_btn) = selection_action_bar();
-    toolbar.add_bottom_bar(&action_bar);
-    let picker_page = adw::NavigationPage::builder()
-        .tag("torrent")
-        .title(&file_name)
-        .child(&toolbar)
-        .build();
-    picker_enter_confirms(&picker_page, &add_btn);
-
-    // All files are selected initially; the user can deselect before Add.
-    // Same as the playlist picker: the action counts the live selection.
-    grid.wire_selection_bar(&select_all_btn, &select_none_btn, &add_btn, |n| {
-        ngettext("_Add {} file", "_Add {} files", n as u32).replace("{}", &n.to_string())
-    });
-
-    {
-        let close_card = close_card.clone();
-        let grid = grid.clone();
-        let add_btn_click = add_btn.clone();
-        let add_btn_signal = add_btn_click.clone();
-        add_btn_signal.connect_clicked(move |_| {
-            let selected: Vec<usize> = grid.selected_indices();
-            if selected.is_empty() {
-                error_caption.set_text(&gettext("Select at least one file"));
-                error_caption.set_visible(true);
-                return;
-            }
-            // All files are selected by default, so None queues the whole
-            // torrent without applying an only-files filter.
-            let only = (selected.len() < grid.len()).then_some(selected);
-            let error_caption_on_error = error_caption.clone();
-            add_btn_click.set_sensitive(false);
-            let add_btn_on_error = add_btn_click.clone();
-            let enqueue_manager = Rc::clone(&manager);
-            let enqueue_name = file_name.clone();
-            let enqueue_source = source.clone();
-            enqueue_and_close_async(
-                &dest_dir,
-                &close_card,
-                scheduled_at.get(),
-                move |d| async move {
-                    match enqueue_source {
-                        TorrentPickerSource::File { bytes } => {
-                            enqueue_manager
-                                .enqueue_torrent_file_async_batched(
-                                    bytes,
-                                    &enqueue_name,
-                                    d.as_deref(),
-                                    only,
-                                )
-                                .await
-                        }
-                        TorrentPickerSource::Magnet { url } => {
-                            if enqueue_manager.has_nonterminal_url(&url) {
-                                return Err(gettext("Torrent is already in the queue"));
-                            }
-                            // A removed row can leave a staged filter behind;
-                            // clear it before applying this confirmation's choice.
-                            crate::torrent::drop_selection(&url);
-                            if let Some(selection) = only {
-                                crate::torrent::stage_selection(&url, selection);
-                            }
-                            let result = enqueue_manager
-                                .enqueue_async_batched(
-                                    &url,
-                                    d.as_deref(),
-                                    Some(&enqueue_name),
-                                    None,
-                                )
-                                .await;
-                            if result.is_err() {
-                                crate::torrent::drop_selection(&url);
-                            }
-                            result
-                        }
-                    }
-                },
-                move |e| {
-                    add_btn_on_error.set_sensitive(true);
-                    error_caption_on_error.set_text(e);
-                    error_caption_on_error.set_visible(true);
-                },
-            );
-        });
-    }
-
-    // Explicit file selection always requires confirmation, even for one file.
-    nav.push(&picker_page);
-}
-
-fn wire_torrent_picker(
-    torrent_btn: &gtk4::Button,
-    manager: Rc<DownloadManager>,
-    dest_dir: Rc<RefCell<String>>,
-    close_card: Rc<dyn Fn()>,
-    nav: &adw::NavigationView,
-    torrent_row: adw::ActionRow,
-    scheduled_at: Rc<Cell<Option<i64>>>,
-) {
-    let nav = nav.clone();
-    let torrent_btn = torrent_btn.clone();
-    let scheduled_at_c = Rc::clone(&scheduled_at);
-    let picker_in_flight = Rc::new(Cell::new(false));
-    let picker_in_flight_c = Rc::clone(&picker_in_flight);
-    torrent_btn.clone().connect_clicked(move |_| {
-        let Some(picker_guard) = TorrentPickerGuard::acquire(&picker_in_flight_c) else {
-            return;
-        };
-        let torrent_btn = torrent_btn.clone();
-        let m = manager.clone();
-        let dd = dest_dir.clone();
-        let close_card = close_card.clone();
-        let nav = nav.clone();
-        let torrent_row = torrent_row.clone();
-        let scheduled_at = Rc::clone(&scheduled_at_c);
-        // A fresh pick clears the previous row-level error.
-        clear_field_error(&torrent_row);
-        glib::spawn_future_local(async move {
-            let _picker_guard = picker_guard;
-            let filter = gtk4::FileFilter::new();
-            filter.set_name(Some(&gettext("Torrent files")));
-            filter.add_mime_type("application/x-bittorrent");
-            filter.add_pattern("*.torrent");
-            let filters = gio::ListStore::new::<gtk4::FileFilter>();
-            filters.append(&filter);
-            let picker = gtk4::FileDialog::builder()
-                .title(gettext("Choose torrent file"))
-                .accept_label(gettext("Add Torrent"))
-                .filters(&filters)
-                .build();
-            let Ok(file) = picker.open_future(None::<&gtk4::Window>).await else {
-                return; // dismissed
-            };
-            let name = file
-                .basename()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "download.torrent".to_string());
-            let Some(path) = file.path() else {
-                set_field_error(&torrent_row, &gettext("Could not read that .torrent file"));
-                return;
-            };
-            // Read and parse off the GTK thread: a large multi-file torrent
-            // must not stall the main loop.
-            let loaded =
-                gio::spawn_blocking(move || crate::torrent::load_torrent_file(&path)).await;
-            let (bytes, _, entries) = match loaded {
-                Ok(Ok(data)) => data,
-                Ok(Err(e)) => {
-                    set_field_error(&torrent_row, &e.to_string());
-                    return;
-                }
-                Err(e) => {
-                    tracing::warn!(error = ?e, "torrent read/parse worker failed");
-                    set_field_error(&torrent_row, &gettext("Could not read that .torrent file"));
-                    return;
-                }
-            };
-            if entries.len() <= 1 {
-                torrent_btn.set_sensitive(false);
-                let enqueue_manager = Rc::clone(&m);
-                let torrent_btn_on_error = torrent_btn.clone();
-                enqueue_and_close_async(
-                    &dd,
-                    &close_card,
-                    scheduled_at.get(),
-                    move |d| async move {
-                        enqueue_manager
-                            .enqueue_torrent_file_async_batched(bytes, &name, d.as_deref(), None)
-                            .await
-                    },
-                    move |e| {
-                        torrent_btn_on_error.set_sensitive(true);
-                        set_field_error(&torrent_row, e);
-                    },
-                );
-                return;
-            }
-            push_torrent_picker_page(
-                PickerContext {
-                    nav: &nav,
-                    manager: m,
-                    dest_dir: dd,
-                    close_card,
-                },
-                scheduled_at,
-                TorrentPickerSelection {
-                    file_name: name,
-                    source: TorrentPickerSource::File { bytes },
-                    entries,
-                },
-            );
-        });
-    });
-}
-
-/// Validation error state lives on the field itself: the error class +
-/// tooltip for sighted users, and an accessible description so screen readers
-/// announce it too (tooltips are never announced). Set and cleared together —
-/// a stale description must never outlive the visible error.
 fn set_field_error(field: &impl IsA<gtk4::Widget>, message: &str) {
     let field = field.upcast_ref::<gtk4::Widget>();
     field.add_css_class("error");
@@ -2747,7 +2433,6 @@ pub struct AddCard {
     public_host_leases: PublicHostLeases,
     open: AddCardOpen,
     toggle: Rc<dyn Fn()>,
-    open_torrent_picker: TorrentPickerOpener,
     state: Rc<OpenState>,
 }
 
@@ -2819,16 +2504,6 @@ impl AddCard {
         }
     }
 
-    /// Push the multi-file torrent picker for an already-read .torrent
-    /// (drag-and-drop / Open With), revealing the card first.
-    pub fn open_torrent_picker(
-        &self,
-        file_name: String,
-        bytes: Vec<u8>,
-        entries: Vec<crate::torrent::TorrentFileEntry>,
-    ) {
-        self.public_host_leases.borrow_mut().activate();
-        (self.open_torrent_picker)(file_name, bytes, entries)
     }
 }
 
@@ -2939,8 +2614,7 @@ fn build_url_controls() -> UrlControls {
     url_bar.append(&cancel_btn);
 
     // Download options live in a revealer directly under the URL row: the
-    // card opens compact, one tap on the gear reveals file name, torrent,
-    // and destination inline.
+    // card opens compact, one tap on the gear reveals file name and destination inline.
     let opts_revealer = slide_down_revealer();
     // Explicit handler (not a property binding): visible comes first so
     // the slide-down still animates — a reveal set while hidden would
@@ -3028,7 +2702,7 @@ fn build_video_preview(
         .tooltip_text(gettext("Download the yt-dlp support tools"))
         .build();
     video_install_btn.add_css_class(SUPPORT_TOOLS_INSTALL_BUTTON_CLASS);
-    // Whole-row click hits Install (same pattern as the torrent row below).
+    // Whole-row click hits Install.
     video_tools.set_activatable_widget(Some(&video_install_btn));
     video_tools.add_suffix(&video_install_btn);
     video_group.add(&video_tools);
@@ -3179,11 +2853,9 @@ fn wire_video_preview(step: Rc<VideoStep>) {
     }
 }
 
-/// Controls for the optional torrent, destination, and scheduled-download rows.
+/// Controls for the optional destination and scheduled-download rows.
 struct DownloadOptionsUi {
     content: gtk4::Box,
-    torrent_btn: gtk4::Button,
-    torrent_row: adw::ActionRow,
     dest_label: gtk4::Label,
     dest_btn: gtk4::Button,
     schedule_switch: adw::SwitchRow,
@@ -3197,20 +2869,8 @@ fn build_download_options(
     // speak for themselves. Rows get the 12px internal margins natively.
     let group = adw::PreferencesGroup::new();
 
-    // Torrent and save location sit behind the gear toggle: the common
+    // Save location sits behind the gear toggle: the common
     // case is a bare URL, so the card opens compact.
-    let torrent_btn = gtk4::Button::builder()
-        .label(gettext("Choose…"))
-        .tooltip_text(gettext("Choose a .torrent file"))
-        .valign(gtk4::Align::Center)
-        .build();
-    let torrent_row = adw::ActionRow::builder()
-        .title(gettext("Torrent file"))
-        .activatable_widget(&torrent_btn)
-        .build();
-    torrent_row.add_suffix(&torrent_btn);
-    group.add(&torrent_row);
-
     let dest_label = gtk4::Label::builder()
         .label(manager.effective_download_dir())
         .halign(gtk4::Align::Start)
@@ -3367,8 +3027,6 @@ fn build_download_options(
 
     DownloadOptionsUi {
         content: opts_box,
-        torrent_btn,
-        torrent_row,
         dest_label,
         dest_btn,
         schedule_switch,
@@ -4000,7 +3658,7 @@ struct SubmitContext {
 
 type SubmitHandler = Rc<dyn Fn(SubmitSource)>;
 
-/// Build the common submit callback for video, gallery, manifest, torrent, and plain URLs.
+/// Build the common submit callback for video, gallery, manifest, and plain URLs.
 fn build_submit_handler(context: SubmitContext) -> SubmitHandler {
     let SubmitContext {
         manager,
@@ -4027,8 +3685,6 @@ fn build_submit_handler(context: SubmitContext) -> SubmitHandler {
         let lookup_add_submit = lookup_add.clone();
         let nav2 = nav.clone();
         let scheduled_at = Rc::clone(&scheduled_at);
-        let magnet_lookup_in_flight = Rc::new(Cell::new(false));
-        let magnet_lookup_state = Rc::clone(&magnet_lookup_in_flight);
         Rc::new(move |source: SubmitSource| {
             let from_activate = matches!(source, SubmitSource::Enter | SubmitSource::Auto);
             // Gallery actions share the URL row: Select files opens its
@@ -4052,109 +3708,6 @@ fn build_submit_handler(context: SubmitContext) -> SubmitHandler {
             }
             let url = url_entry.text().trim().to_string();
             let referer = source_referer_for(&step2, &url);
-            if crate::torrent::is_magnet(&url) {
-                let Some(lookup_guard) = TorrentPickerGuard::acquire(&magnet_lookup_state) else {
-                    show_video_error(
-                        &step2,
-                        &gettext("Still resolving torrent metadata — wait for the file list."),
-                    );
-                    return;
-                };
-                let lookup_manager = Rc::clone(&m);
-                let lookup_url = url.clone();
-                let lookup_nav = nav2.clone();
-                let lookup_dest = Rc::clone(&dd);
-                let lookup_close = Rc::clone(&close_card);
-                let lookup_step = Rc::clone(&step2);
-                let lookup_scheduled = Rc::clone(&scheduled_at);
-                let lookup_entry = url_entry.clone();
-                let lookup_add_actions = lookup_add_submit.clone();
-                let lookup_select_files = step2.select_files_btn.clone();
-                set_lookup_add(&lookup_add_submit, false);
-                step2.select_files_btn.set_sensitive(false);
-                set_looking_up(&step2, true);
-                sync_entry_icon(&step2);
-                let lookup = glib::spawn_future_local(async move {
-                    let _lookup_guard = lookup_guard;
-                    let resolved = match lookup_manager.prepare_magnet_metadata_lookup(&lookup_url)
-                    {
-                        Ok((magnet, config)) => {
-                            let resolved_magnet = magnet.clone();
-                            let task = crate::runtime::tokio_rt().spawn(async move {
-                                crate::torrent::list_magnet_files(&magnet, config).await
-                            });
-                            let abort_task = AbortTaskOnDrop(task.abort_handle());
-                            let result = match task.await {
-                                Ok(Ok((name, entries))) => Ok((resolved_magnet, name, entries)),
-                                Ok(Err(error)) => Err(error.to_string()),
-                                Err(error) => {
-                                    Err(format!("Torrent metadata lookup task failed: {error}"))
-                                }
-                            };
-                            drop(abort_task);
-                            result
-                        }
-                        Err(error) => Err(error),
-                    };
-                    set_looking_up(&lookup_step, false);
-                    set_lookup_add(&lookup_add_actions, true);
-                    lookup_select_files.set_sensitive(true);
-                    sync_entry_icon(&lookup_step);
-                    match resolved {
-                        Ok((magnet, name, entries)) => {
-                            match magnet_resolution_action(source, entries.len()) {
-                                MagnetResolutionAction::OpenPicker => {
-                                    push_torrent_picker_page(
-                                        PickerContext {
-                                            nav: &lookup_nav,
-                                            manager: lookup_manager,
-                                            dest_dir: lookup_dest,
-                                            close_card: lookup_close,
-                                        },
-                                        lookup_scheduled,
-                                        TorrentPickerSelection {
-                                            file_name: name,
-                                            source: TorrentPickerSource::Magnet { url: magnet },
-                                            entries,
-                                        },
-                                    );
-                                }
-                                MagnetResolutionAction::QueueAll => {
-                                    let enqueue_manager = Rc::clone(&lookup_manager);
-                                    let enqueue_url = magnet;
-                                    enqueue_and_close_async(
-                                        &lookup_dest,
-                                        &lookup_close,
-                                        lookup_scheduled.get(),
-                                        move |directory| async move {
-                                            if enqueue_manager.has_nonterminal_url(&enqueue_url) {
-                                                return Err(gettext(
-                                                    "Torrent is already in the queue",
-                                                ));
-                                            }
-                                            crate::torrent::drop_selection(&enqueue_url);
-                                            enqueue_manager
-                                                .enqueue_async_batched(
-                                                    &enqueue_url,
-                                                    directory.as_deref(),
-                                                    Some(&name),
-                                                    None,
-                                                )
-                                                .await
-                                        },
-                                        move |message| set_field_error(&lookup_entry, message),
-                                    );
-                                }
-                            }
-                        }
-                        Err(message) => set_field_error(&lookup_entry, &message),
-                    }
-                });
-                if let Some(previous) = step2.lookup_abort.borrow_mut().replace(lookup) {
-                    previous.abort();
-                }
-                return;
-            }
             if crate::manifest_intake::supports(&url) {
                 let selected_source = {
                     let manifest = step2.manifest.borrow();
@@ -4500,24 +4053,6 @@ fn wire_url_entry(
                 probe.borrow_mut().info.take();
                 clear_manifest_preview(&step2);
             }
-            if crate::torrent::is_magnet(&text) {
-                step2.select_files_btn.set_visible(true);
-                step2.select_files_btn.set_label(&gettext("Select files"));
-                step2.add_btn.set_label("");
-                step2.add_btn.set_icon_name("object-select-symbolic");
-                step2.add_btn.add_css_class("circular");
-                step2
-                    .add_btn
-                    .set_tooltip_text(Some(&gettext("Queue all files")));
-                step2
-                    .add_btn
-                    .update_property(&[gtk4::accessible::Property::Label(&gettext(
-                        "Queue all files",
-                    ))]);
-                set_queue_all_action(&step2);
-                step2.action_revealer.set_visible(true);
-                step2.action_revealer.set_reveal_child(true);
-            }
             // Any edit clears the lookup-in-flight state, and the icon
             // follows: the tick returns for non-empty text, the spinner
             // and the icon-less states clear.
@@ -4775,8 +4310,6 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
 
     let DownloadOptionsUi {
         content: opts_box,
-        torrent_btn,
-        torrent_row,
         dest_label,
         dest_btn,
         schedule_switch,
@@ -4817,7 +4350,6 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
         let probe = Rc::clone(&probe);
         let url_entry = url_entry.clone();
         let step = Rc::clone(&step);
-        let torrent_row = torrent_row.clone();
         let lookup_add = Rc::clone(&lookup_add);
         let nav = nav.clone();
         let dest_dir = Rc::clone(&dest_dir);
@@ -4838,7 +4370,6 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
             revealer.set_reveal_child(false);
             reset_video_step(&step);
             clear_field_error(&url_entry);
-            clear_field_error(&torrent_row);
             set_lookup_add(&lookup_add, true);
             dest_dir.replace(default_dir.clone());
             dest_label.set_text(&default_dir);
@@ -4914,16 +4445,6 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
     );
 
     wire_destination_chooser(&dest_btn, Rc::clone(&dest_dir), dest_label.clone());
-
-    wire_torrent_picker(
-        &torrent_btn,
-        manager.clone(),
-        dest_dir.clone(),
-        close_card.clone(),
-        &nav,
-        torrent_row.clone(),
-        Rc::clone(&scheduled_at),
-    );
 
     wire_video_preview_actions(
         Rc::clone(&step),
@@ -5087,35 +4608,6 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
             }
         })
     };
-    let open_torrent_picker = {
-        let reveal = Rc::clone(&reveal);
-        let nav = nav.clone();
-        let manager = manager.clone();
-        let dest_dir = Rc::clone(&dest_dir);
-        let close_card = Rc::clone(&close_card);
-        let scheduled_at = Rc::clone(&scheduled_at);
-        Rc::new(
-            move |file_name: String,
-                  bytes: Vec<u8>,
-                  entries: Vec<crate::torrent::TorrentFileEntry>| {
-                reveal();
-                push_torrent_picker_page(
-                    PickerContext {
-                        nav: &nav,
-                        manager: manager.clone(),
-                        dest_dir: dest_dir.clone(),
-                        close_card: close_card.clone(),
-                    },
-                    Rc::clone(&scheduled_at),
-                    TorrentPickerSelection {
-                        file_name,
-                        source: TorrentPickerSource::File { bytes },
-                        entries,
-                    },
-                );
-            },
-        )
-    };
 
     AddCard {
         widget: revealer.upcast(),
@@ -5123,7 +4615,6 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
         public_host_leases,
         open,
         toggle,
-        open_torrent_picker,
         state: Rc::clone(&open_state),
     }
 }
@@ -5513,7 +5004,7 @@ mod tests {
         gtk4::init().expect("gtk::init (run under Xvfb)");
         // SAFETY: test setup runs serially before constructing GSettings.
         unsafe {
-            std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
+            std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("KATCH_SCHEMA_DIR"));
             std::env::set_var("GSETTINGS_BACKEND", "memory");
         }
 
@@ -5545,7 +5036,7 @@ mod tests {
             button.label().as_deref(),
             Some(gettext("Installing…").as_str())
         );
-        assert!(button.has_css_class("grab-install-progress"));
+        assert!(button.has_css_class("katch-install-progress"));
         assert!(!button.is_sensitive());
 
         let context = glib::MainContext::default();
@@ -5605,14 +5096,14 @@ mod tests {
     }
 
     // This runs with the existing picker_grid Xvfb job. It exercises the
-    // playlist and torrent picker pages and proves they wait for user input.
+    // playlist picker page and proves it waits for user input.
     #[test]
     #[ignore = "needs a display; run under Xvfb (see ci.yml)"]
-    fn playlist_and_torrent_picker_wait_for_confirmation() {
+    fn playlist_picker_wait_for_confirmation() {
         gtk4::init().expect("gtk::init (run under Xvfb)");
         // SAFETY: test setup runs serially before constructing GSettings.
         unsafe {
-            std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
+            std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("KATCH_SCHEMA_DIR"));
             std::env::set_var("GSETTINGS_BACKEND", "memory");
         }
 
@@ -5670,7 +5161,7 @@ mod tests {
             .parent()
             .expect("dropdown must be in the picker header");
         assert!(
-            header.has_css_class("grab-picker-header"),
+            header.has_css_class("katch-picker-header"),
             "the format dropdown must share the playlist title row"
         );
         let item_count = format_picker
@@ -5713,132 +5204,6 @@ mod tests {
             ("720p".to_string(), true),
             "the selected audio-only row must flow into the import format choice"
         );
-
-        let torrent_nav = adw::NavigationView::new();
-        let torrent_form = adw::NavigationPage::builder()
-            .tag("form")
-            .title("New Download")
-            .child(&gtk4::Box::new(gtk4::Orientation::Vertical, 0))
-            .build();
-        torrent_nav.push(&torrent_form);
-        push_torrent_picker_page(
-            PickerContext {
-                nav: &torrent_nav,
-                manager: Rc::clone(&manager),
-                dest_dir: Rc::clone(&destination),
-                close_card: Rc::clone(&close_card),
-            },
-            Rc::new(Cell::new(None)),
-            TorrentPickerSelection {
-                file_name: "archive.torrent".into(),
-                source: TorrentPickerSource::File { bytes: vec![0] },
-                entries: vec![
-                    crate::torrent::TorrentFileEntry {
-                        raw_path: "folder/file.txt".into(),
-                        display_path: "folder/file.txt".into(),
-                    },
-                    crate::torrent::TorrentFileEntry {
-                        raw_path: "folder/second.txt".into(),
-                        display_path: "folder/second.txt".into(),
-                    },
-                ],
-            },
-        );
-        assert_eq!(torrent_nav.visible_page_tag().as_deref(), Some("torrent"));
-        assert_eq!(store.n_items(), 0, "torrent must wait for Add");
-
-        let single_magnet_nav = adw::NavigationView::new();
-        let single_magnet_form = adw::NavigationPage::builder()
-            .tag("form")
-            .title("New Download")
-            .child(&gtk4::Box::new(gtk4::Orientation::Vertical, 0))
-            .build();
-        single_magnet_nav.push(&single_magnet_form);
-        push_torrent_picker_page(
-            PickerContext {
-                nav: &single_magnet_nav,
-                manager: Rc::clone(&manager),
-                dest_dir: Rc::clone(&destination),
-                close_card: Rc::clone(&close_card),
-            },
-            Rc::new(Cell::new(None)),
-            TorrentPickerSelection {
-                file_name: "Single-file magnet".into(),
-                source: TorrentPickerSource::Magnet {
-                    url: "magnet:?xt=urn:btih:0123456789012345678901234567890123456789".into(),
-                },
-                entries: vec![crate::torrent::TorrentFileEntry {
-                    raw_path: "movie.mkv".into(),
-                    display_path: "movie.mkv".into(),
-                }],
-            },
-        );
-        assert_eq!(
-            single_magnet_nav.visible_page_tag().as_deref(),
-            Some("torrent"),
-            "explicit selection must show the picker even for a single-file magnet",
-        );
-        assert_eq!(store.n_items(), 0, "single-file picker must wait for Add");
-
-        let magnet_nav = adw::NavigationView::new();
-        let magnet_form = adw::NavigationPage::builder()
-            .tag("form")
-            .title("New Download")
-            .child(&gtk4::Box::new(gtk4::Orientation::Vertical, 0))
-            .build();
-        magnet_nav.push(&magnet_form);
-        push_torrent_picker_page(
-            PickerContext {
-                nav: &magnet_nav,
-                manager: Rc::clone(&manager),
-                dest_dir: Rc::clone(&destination),
-                close_card: Rc::clone(&close_card),
-            },
-            Rc::new(Cell::new(None)),
-            TorrentPickerSelection {
-                file_name: "Magnet archive".into(),
-                source: TorrentPickerSource::Magnet {
-                    url: "magnet:?xt=urn:btih:0123456789012345678901234567890123456789".into(),
-                },
-                entries: vec![
-                    crate::torrent::TorrentFileEntry {
-                        raw_path: "folder/file.txt".into(),
-                        display_path: "folder/file.txt".into(),
-                    },
-                    crate::torrent::TorrentFileEntry {
-                        raw_path: "folder/second.txt".into(),
-                        display_path: "folder/second.txt".into(),
-                    },
-                ],
-            },
-        );
-        assert_eq!(magnet_nav.visible_page_tag().as_deref(), Some("torrent"));
-        assert_eq!(store.n_items(), 0, "magnet must wait for Add");
-
-        // The real Open With / remote-torrent entry point starts from a
-        // collapsed card, so exercise its reveal + picker push together.
-        let add_card = build_add_card(Rc::clone(&manager));
-        assert!(!add_card.is_open());
-        add_card.open_torrent_picker(
-            "opened.torrent".into(),
-            vec![0],
-            vec![
-                crate::torrent::TorrentFileEntry {
-                    raw_path: "one.txt".into(),
-                    display_path: "one.txt".into(),
-                },
-                crate::torrent::TorrentFileEntry {
-                    raw_path: "two.txt".into(),
-                    display_path: "two.txt".into(),
-                },
-            ],
-        );
-        assert!(add_card.is_open());
-        assert_eq!(
-            add_card.navigation().visible_page_tag().as_deref(),
-            Some("torrent"),
-            "opening a multi-file torrent must present the inline selection page",
-        );
     }
 
     #[test]
@@ -5846,50 +5211,6 @@ mod tests {
         assert!(SubmitSource::Auto.automatically_enqueues_manifest());
         assert!(!SubmitSource::Button.automatically_enqueues_manifest());
         assert!(!SubmitSource::Enter.automatically_enqueues_manifest());
-    }
-
-    #[test]
-    fn explicit_single_file_magnet_selection_opens_picker() {
-        assert_eq!(
-            magnet_resolution_action(SubmitSource::SelectFiles, 1),
-            MagnetResolutionAction::OpenPicker
-        );
-    }
-
-    #[test]
-    fn single_file_magnet_add_and_enter_queue_without_picker() {
-        assert_eq!(
-            magnet_resolution_action(SubmitSource::Button, 1),
-            MagnetResolutionAction::QueueAll
-        );
-        assert_eq!(
-            magnet_resolution_action(SubmitSource::Enter, 1),
-            MagnetResolutionAction::QueueAll
-        );
-        assert_eq!(
-            magnet_resolution_action(SubmitSource::Auto, 1),
-            MagnetResolutionAction::QueueAll
-        );
-    }
-
-    #[test]
-    fn multi_file_magnets_keep_picker_and_queue_all_paths() {
-        assert_eq!(
-            magnet_resolution_action(SubmitSource::SelectFiles, 3),
-            MagnetResolutionAction::OpenPicker
-        );
-        assert_eq!(
-            magnet_resolution_action(SubmitSource::Enter, 3),
-            MagnetResolutionAction::OpenPicker
-        );
-        assert_eq!(
-            magnet_resolution_action(SubmitSource::Auto, 3),
-            MagnetResolutionAction::OpenPicker
-        );
-        assert_eq!(
-            magnet_resolution_action(SubmitSource::Button, 3),
-            MagnetResolutionAction::QueueAll
-        );
     }
 
     #[test]
@@ -6160,22 +5481,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn torrent_picker_guard_suppresses_overlapping_flows_and_releases_on_drop() {
-        let in_flight = Rc::new(Cell::new(false));
-        let guard = TorrentPickerGuard::acquire(&in_flight).expect("first flow acquires");
-        assert!(in_flight.get(), "the flow holds the single-flight slot");
-        assert!(
-            TorrentPickerGuard::acquire(&in_flight).is_none(),
-            "overlapping flow is rejected"
-        );
-
-        drop(guard);
-        assert!(!in_flight.get(), "dropping the flow releases the slot");
-        let next = TorrentPickerGuard::acquire(&in_flight).expect("next flow can start");
-        drop(next);
-    }
-
     #[tokio::test]
     async fn abort_task_on_drop_aborts_nested_tokio_task() {
         let child = tokio::spawn(std::future::pending::<()>());
@@ -6314,11 +5619,11 @@ mod tests {
         // The borrow temporary in a match scrutinee lives into the arms, so
         // close_card()'s mutable re-borrow (it resets the destination) panicked
         // with "RefCell already borrowed" and aborted the app on every
-        // successful video, plain, and torrent Add.
+        // successful video and plain Add.
         //
         // SAFETY: single-threaded setup phase (cargo runs with --test-threads=1).
         unsafe {
-            std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
+            std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("KATCH_SCHEMA_DIR"));
             std::env::set_var("GSETTINGS_BACKEND", "memory");
         }
         let manager = Rc::new(DownloadManager::new(

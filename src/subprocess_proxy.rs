@@ -31,12 +31,12 @@ struct ProxyState {
 
 impl ProxyState {
     fn proxy_url(&self) -> String {
-        format!("http://grab:{}@{}", self.token, self.addr)
+        format!("http://katch:{}@{}", self.token, self.addr)
     }
 }
 
 fn proxy_authorization_header(token: &str) -> String {
-    format!("Basic {}", STANDARD.encode(format!("grab:{token}")))
+    format!("Basic {}", STANDARD.encode(format!("katch:{token}")))
 }
 
 fn random_proxy_token() -> Result<String, String> {
@@ -583,7 +583,7 @@ mod tests {
         .join()
         .expect("caller thread");
         let parsed = url::Url::parse(&proxy_url).expect("proxy URL");
-        assert_eq!(parsed.username(), "grab");
+        assert_eq!(parsed.username(), "katch");
         assert_eq!(parsed.password(), Some("test-token"));
         let address: SocketAddr = format!(
             "{}:{}",

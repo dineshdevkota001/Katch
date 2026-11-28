@@ -7,7 +7,7 @@ pub(crate) fn tokio_rt() -> &'static tokio::runtime::Runtime {
     RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
-            .thread_name("grab-download")
+            .thread_name("katch-download")
             .enable_all()
             .build()
             .expect("tokio runtime")

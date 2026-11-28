@@ -14,7 +14,7 @@ Single-binary GTK 4 / libadwaita app (`src/`):
 
 Threading rule: network I/O runs on a dedicated tokio runtime and only sends
 `EngineMsg` over a channel; every GTK touch happens in `glib::spawn_future_local`
-(main thread). GSettings keys live in `data/io.github.linuxuser67.Grab.gschema.xml`.
+(main thread). GSettings keys live in `data/com.dineshdevkota001.katch.gschema.xml`.
 
 ## Commands
 
@@ -47,10 +47,10 @@ the HIG: <https://developer.gnome.org/hig/>.
 python3 build-aux/gen-cargo-sources.py
 # 3. Smoke-test locally if you like (incremental, no force-clean, no bundle):
 flatpak run org.flatpak.Builder --user --install \
-  build build-aux/io.github.linuxuser67.Grab.json
-flatpak run io.github.linuxuser67.Grab --help
+  build build-aux/com.dineshdevkota001.katch.json
+flatpak run com.dineshdevkota001.katch --help
 # 4. Publish the release; CI (.github/workflows/flatpak.yml) clean-builds
-#    the bundle from the tag and attaches Grab.flatpak itself:
+#    the bundle from the tag and attaches Katch.flatpak itself:
 gh release create <tag> --title "Grab <tag>" --notes "..."
 # Rebuild/attach again later without a new release:
 gh workflow run flatpak.yml -f tag=<tag>
@@ -63,7 +63,7 @@ artifact — no `--force-clean`, nothing touches releases:
 
 ```bash
 gh workflow run flatpak-test.yml -f ref=<branch>
-# then: Actions tab -> Flatpak test bundle run -> Artifacts -> Grab.flatpak
+# then: Actions tab -> Flatpak test bundle run -> Artifacts -> Katch.flatpak
 # (kept 14 days; runners are ephemeral, so speed comes from the SDK cache)
 # Pull requests touching code/data/packaging build one automatically.
 ```

@@ -1,6 +1,6 @@
 name: Flatpak test bundle
 
-# On-demand test builds for local testing: builds Grab.flatpak from any
+# On-demand test builds for local testing: builds Katch.flatpak from any
 # branch, tag, or SHA in CI and uploads it as a workflow artifact to
 # download. Nothing touches releases. Manual dispatch only (no PR runs:
 # packaging validation happens on the release builds). Always a full

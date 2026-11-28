@@ -455,7 +455,7 @@ pub(crate) fn playlist_download_argv(
         &mut args,
         "--progress-template",
         format!(
-            "download:@GRAB:{}:PROGRESS\t%(info.id)j\t%(info.playlist_index)j\t%(progress.status)j\t%(progress.downloaded_bytes)j\t%(progress.total_bytes)j\t%(progress.total_bytes_estimate)j",
+            "download:@KATCH:{}:PROGRESS\t%(info.id)j\t%(info.playlist_index)j\t%(progress.status)j\t%(progress.downloaded_bytes)j\t%(progress.total_bytes)j\t%(progress.total_bytes_estimate)j",
             selection.event_nonce
         ),
     )?;
@@ -463,7 +463,7 @@ pub(crate) fn playlist_download_argv(
         &mut args,
         "after_move:filepath",
         format!(
-            "after_move:@GRAB:{}:DONE\t%(id)j\t%(playlist_index)j\t%(filepath)j",
+            "after_move:@KATCH:{}:DONE\t%(id)j\t%(playlist_index)j\t%(filepath)j",
             selection.event_nonce
         ),
     )?;
@@ -478,7 +478,7 @@ pub(crate) fn playlist_download_argv(
             selection.info_json_path.to_string_lossy().into_owned(),
             "--print".to_string(),
             format!(
-                "before_dl:@GRAB:{}:START\t%(id)j\t%(playlist_index)j\t%(filename)j",
+                "before_dl:@KATCH:{}:START\t%(id)j\t%(playlist_index)j\t%(filename)j",
                 selection.event_nonce
             ),
         ],
@@ -880,8 +880,8 @@ pub(crate) fn apply_proxy_env(
             .env("no_proxy", &p.no_proxy_env);
     }
 }
-/// Machine-readable progress lines (`[Grab];`-prefixed so after_move parsing never mistakes one for a filepath).
-pub(crate) const YTDLP_PROGRESS_TEMPLATE: &str = "[Grab];%(progress.status)s;%(progress.downloaded_bytes)s;%(progress.total_bytes)s;%(progress.total_bytes_estimate)s;%(progress.speed)s;%(progress.eta)s";
+/// Machine-readable progress lines (`[Katch];`-prefixed so after_move parsing never mistakes one for a filepath).
+pub(crate) const YTDLP_PROGRESS_TEMPLATE: &str = "[Katch];%(progress.status)s;%(progress.downloaded_bytes)s;%(progress.total_bytes)s;%(progress.total_bytes_estimate)s;%(progress.speed)s;%(progress.eta)s";
 
 /// ffmpeg argv merging partial DASH video+audio into a single file on Stop.
 /// Stream-copy, no re-encode. Used when the user stops a DASH download

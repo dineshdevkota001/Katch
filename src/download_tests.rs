@@ -250,7 +250,7 @@ fn gallery_worker_exit_without_result_fails_current_owner_and_releases_slot() {
         990_001,
         "https://example.test/gallery",
         "Gallery",
-        "/tmp/grab-gallery-worker-exit",
+        "/tmp/katch-gallery-worker-exit",
     );
     item.set_is_gallery(true);
     item.set_status(DownloadStatus::Downloading);
@@ -288,7 +288,7 @@ fn stale_or_draining_gallery_worker_exit_does_not_mutate_the_owner() {
         990_002,
         "https://example.test/gallery",
         "Gallery",
-        "/tmp/grab-gallery-worker-exit",
+        "/tmp/katch-gallery-worker-exit",
     );
     item.set_is_gallery(true);
     item.set_status(DownloadStatus::Downloading);
@@ -359,7 +359,7 @@ fn test_queue_file(tag: &str) -> std::path::PathBuf {
     ));
     let _ = std::fs::remove_file(&p);
     // SAFETY: test setup runs before any test thread spawns.
-    unsafe { std::env::set_var("GRAB_QUEUE_FILE", &p) };
+    unsafe { std::env::set_var("KATCH_QUEUE_FILE", &p) };
     p
 }
 
@@ -451,7 +451,7 @@ fn test_settings() -> crate::settings::AppSettings {
     crate::download_net::clear_public_resolution_for_tests();
     // SAFETY: single-threaded setup phase (cargo runs with --test-threads=1).
     unsafe {
-        std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
+        std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("KATCH_SCHEMA_DIR"));
         std::env::set_var("GSETTINGS_BACKEND", "memory");
     }
     crate::settings::AppSettings::new()
@@ -1651,7 +1651,7 @@ fn enqueue_video_spawns_and_fails_without_tools() {
     let settings = test_settings();
     let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
     let dest = std::env::temp_dir()
-        .join("grab-video-enqueue")
+        .join("katch-video-enqueue")
         .to_string_lossy()
         .into_owned();
     let item = glib::MainContext::default()
@@ -1707,7 +1707,7 @@ fn enqueue_video_restrict_filenames_folds_name() {
     let settings = test_settings();
     settings.set_boolean("restrict-filenames", true).unwrap();
     let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
-    let dest = std::env::temp_dir().join("grab-video-restrict");
+    let dest = std::env::temp_dir().join("katch-video-restrict");
     std::fs::create_dir_all(&dest).unwrap();
     let dest = dest.to_string_lossy().into_owned();
     let item = glib::MainContext::default()
@@ -1786,7 +1786,7 @@ fn a_restored_row_keeps_its_id_so_its_staging_stays_reachable() {
             row.id(),
             id,
             "the row came back as {} so its staging dir \
-             (<temp>/grab-video/{id}) is no longer the one its attempt wrote to",
+             (<temp>/katch-video/{id}) is no longer the one its attempt wrote to",
             row.id()
         );
     }
@@ -1907,7 +1907,7 @@ fn video_source_survives_restore_and_retry() {
     let (_q, _l) = test_locks();
     let qf = test_queue_file("video-restore");
     let _notools = NoVideoTools::apply();
-    let dest = std::env::temp_dir().join("grab-video-restore");
+    let dest = std::env::temp_dir().join("katch-video-restore");
     std::fs::create_dir_all(&dest).unwrap();
     let dest = dest.to_string_lossy().into_owned();
     let id = {
@@ -2408,7 +2408,7 @@ fn unremove_restores_video_source() {
     let settings = test_settings();
     let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
     let dest = std::env::temp_dir()
-        .join("grab-video-unremove")
+        .join("katch-video-unremove")
         .to_string_lossy()
         .into_owned();
     let item = glib::MainContext::default()
@@ -2575,7 +2575,7 @@ fn formats_bytes() {
 
 #[test]
 fn path_size_sums_folders() {
-    // Multi-file torrents finish into a folder: report the content total, not the dir entry size.
+    // Folders report the content total, not the dir entry size.
     let dir = std::env::temp_dir().join(format!("grab-path-size-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let sub = dir.join("sub");
@@ -2643,265 +2643,21 @@ fn urls() {
 #[test]
 fn magnet_links() {
     let good = "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3&dn=test";
-    assert_eq!(normalize_url(good).as_deref(), Ok(good));
-    assert_eq!(
+    let err = normalize_url(good).unwrap_err();
+    assert!(err.contains("Unsupported scheme"), "{err}");
+    assert!(
         normalize_url("  MAGNET:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3  ")
-            .as_deref(),
-        Ok("MAGNET:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3")
+            .unwrap_err()
+            .contains("Unsupported scheme")
     );
-    // Tracker-heavy magnets (Ubuntu's run ~2-4 KB) bypass the 2048
-    // HTTP cap: parsed locally, never sent as a request line.
-    let big = format!(
-        "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3{}",
-        "&tr=udp://tracker.example.com:1337/announce".repeat(100)
-    );
-    assert!(big.len() > MAX_URL_LEN);
-    assert_eq!(normalize_url(&big).as_deref(), Ok(big.as_str()));
-    // Absurd magnets still rejected.
-    let huge = format!(
-        "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3&x={}",
-        "a".repeat(16384)
-    );
-    assert!(normalize_url(&huge).is_err());
-    // Tracker params contain `://`: must not reach the http scheme branch.
-    let tracked = "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3&tr=http://tracker.example.com:80/announce&tr=udp://tracker.example.com:1337/announce";
-    assert_eq!(normalize_url(tracked).as_deref(), Ok(tracked));
+    // Tracker params contain `://`: must not reach the http scheme branch as a valid URL.
+    let tracked = "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3&tr=http://tracker.example.com:80/announce";
+    assert!(normalize_url(tracked).unwrap_err().contains("Unsupported scheme"));
     // Pasted BOM must not defeat the magnet classifier.
     let bom = format!("\u{feff}{good}");
-    assert_eq!(normalize_url(&bom).as_deref(), Ok(good));
-    // Magnet-shaped but unparseable: rejected by the parser, never the scheme branch.
+    assert!(normalize_url(&bom).unwrap_err().contains("Unsupported scheme"));
     let bad_scheme = normalize_url("magnet://xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3");
-    assert!(bad_scheme.is_err());
-    assert!(!bad_scheme.unwrap_err().contains("Unsupported scheme"));
-    // No BTv1 info-hash: unresolvable, reject at intake.
-    assert!(normalize_url("magnet:?dn=nameless").is_err());
-    assert!(normalize_url("magnet:?xt=urn:btih:xyz").is_err());
-    assert!(normalize_url("magnet:").is_err());
-}
-
-/// Minimal single-file .torrent: info{length: 1, name: "foo"}.
-fn single_torrent_bytes() -> Vec<u8> {
-    format!(
-        "d8:announce12:http://t.co/4:infod6:lengthi1e4:name3:foo12:piece lengthi16384e6:pieces20:{}ee",
-        "A".repeat(20)
-    )
-    .into_bytes()
-}
-
-/// Minimal multi-file .torrent. Info-dict keys must be sorted: the parser enforces canonical order.
-fn multi_torrent_bytes() -> Vec<u8> {
-    format!(
-        "d8:announce12:http://t.co/4:infod5:filesld6:lengthi2e4:pathl5:a.txteed6:lengthi3e4:pathl3:sub5:b.txteee4:name3:bar12:piece lengthi16384e6:pieces20:{}ee",
-        "A".repeat(20)
-    )
-    .into_bytes()
-}
-
-#[test]
-fn torrent_urls() {
-    // Nothing archived under that path: rejected at intake.
-    assert!(normalize_url("torrent:/nope/missing.torrent").is_err());
-    assert!(!crate::torrent::is_torrent_url(
-        "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3"
-    ));
-    // A real archived file round-trips through normalize.
-    let stem = format!("grab-test-{}", std::process::id());
-    let pseudo =
-        crate::torrent::archive_torrent_file(&format!("{stem}.torrent"), &single_torrent_bytes())
-            .unwrap();
-    assert!(crate::torrent::is_torrent_url(&pseudo));
-    assert!(crate::torrent::is_torrent(&pseudo));
-    assert_eq!(normalize_url(&pseudo).as_deref(), Ok(pseudo.as_str()));
-    crate::torrent::delete_archive_for_url(&pseudo);
-    assert!(crate::torrent::archive_path_for_url(&pseudo).is_none());
-}
-
-#[test]
-fn torrent_file_list_parses() {
-    let (name, entries) = crate::torrent::torrent_file_list(&single_torrent_bytes()).unwrap();
-    assert_eq!(name, "foo");
-    assert!(entries.is_empty());
-    let (name, entries) = crate::torrent::torrent_file_list(&multi_torrent_bytes()).unwrap();
-    assert_eq!(name, "bar");
-    assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0].raw_path, "a.txt");
-    assert_eq!(entries[1].raw_path, "sub/b.txt");
-    assert!(crate::torrent::torrent_file_list(b"not a torrent").is_err());
-}
-
-#[test]
-fn sweep_keeps_only_referenced_archives() {
-    let dir = std::env::temp_dir().join(format!("grab-sweep-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let keep = dir.join("keep.torrent");
-    let drop = dir.join("drop.torrent");
-    let skip = dir.join("notes.txt");
-    std::fs::write(&keep, b"x").unwrap();
-    std::fs::write(&drop, b"x").unwrap();
-    std::fs::write(&skip, b"x").unwrap();
-    let mut referenced = std::collections::HashSet::new();
-    referenced.insert(format!("torrent:{}", keep.to_string_lossy()));
-    crate::torrent::sweep_archives_in(&dir, &referenced);
-    assert!(keep.exists());
-    assert!(!drop.exists());
-    assert!(skip.exists());
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn staged_selection_survives_respawn() {
-    // Regression: take-once lost the file filter on re-spawn; selections now peek until pruned.
-    let url = "torrent:/tmp/grab-test-sel.torrent";
-    crate::torrent::stage_selection(url, vec![2]);
-    assert_eq!(crate::torrent::get_selection(url), Some(vec![2]));
-    assert_eq!(crate::torrent::get_selection(url), Some(vec![2]));
-    let mut referenced = std::collections::HashSet::new();
-    referenced.insert(url.to_string());
-    crate::torrent::prune_selections(&referenced);
-    assert_eq!(crate::torrent::get_selection(url), Some(vec![2]));
-    crate::torrent::prune_selections(&std::collections::HashSet::new());
-    assert_eq!(crate::torrent::get_selection(url), None);
-}
-
-#[test]
-fn torrent_file_enqueue_uses_stem_stub() {
-    let (_lock, _loop) = test_locks();
-    let _qf = test_queue_file("torrent-enqueue");
-    let settings = test_settings();
-    // Occupy the only slot so nothing spawns a real engine below.
-    settings.set_int("max-concurrent", 1).unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
-    let holder = tokio_rt().spawn(async {
-        tokio::time::sleep(Duration::from_secs(3600)).await;
-    });
-    manager.running.borrow_mut().insert(99, holder);
-    let stem = format!("grab-enqueue-{}", std::process::id());
-    let item = glib::MainContext::default()
-        .block_on(manager.enqueue_torrent_file_async(
-            single_torrent_bytes(),
-            &format!("{stem}.torrent"),
-            None,
-            None,
-        ))
-        .unwrap();
-    assert_eq!(item.status(), DownloadStatus::Queued);
-    assert!(crate::torrent::is_torrent_url(&item.url()));
-    assert!(sane_filename(&item.filename()));
-    assert!(!item.filename().is_empty());
-    // Leave no Queued row/archive behind; restore the shared memory-backend key.
-    manager.cancel_all();
-    crate::torrent::delete_archive_for_url(&item.url());
-    assert!(crate::torrent::archive_path_for_url(&item.url()).is_none());
-    settings.set_int("max-concurrent", 3).unwrap();
-}
-
-#[test]
-fn staged_selection_reaches_spawn_take() {
-    let (_lock, _loop) = test_locks();
-    let _qf = test_queue_file("torrent-take");
-    let settings = test_settings();
-    // Occupy the only slot so nothing spawns a real engine below.
-    settings.set_int("max-concurrent", 1).unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
-    let holder = tokio_rt().spawn(async {
-        tokio::time::sleep(Duration::from_secs(3600)).await;
-    });
-    manager.running.borrow_mut().insert(99, holder);
-    let stem = format!("grab-take-{}", std::process::id());
-    let item = glib::MainContext::default()
-        .block_on(manager.enqueue_torrent_file_async(
-            single_torrent_bytes(),
-            &format!("{stem}.torrent"),
-            None,
-            Some(vec![0]),
-        ))
-        .unwrap();
-    // Must survive the archive → normalize → store round-trip identically.
-    assert_eq!(
-        crate::torrent::get_selection(&item.url().to_string()),
-        Some(vec![0])
-    );
-    // Leave no Queued row/archive behind; restore the shared memory-backend key.
-    manager.cancel_all();
-    crate::torrent::delete_archive_for_url(&item.url());
-    assert!(crate::torrent::archive_path_for_url(&item.url()).is_none());
-    settings.set_int("max-concurrent", 3).unwrap();
-}
-
-#[test]
-fn delete_download_trashes_torrent_files() {
-    let (_lock, _loop) = test_locks();
-    let _qf = test_queue_file("torrent-del");
-    let settings = test_settings();
-    // Home-backed dir: GIO refuses to trash across filesystems like /tmp.
-    let dir = glib::user_data_dir().join(format!("grab-torrent-del-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let dest = dir.to_string_lossy().into_owned();
-    // Archived .torrent gives Grab authoritative metadata about the file it owns.
-    // single_torrent_bytes() describes a file named "foo".
-    let pseudo =
-        crate::torrent::archive_torrent_file("gone.torrent", &single_torrent_bytes()).unwrap();
-    let file = dir.join("foo");
-    std::fs::write(&file, b"bye").unwrap();
-
-    let store = gio::ListStore::new::<DownloadItem>();
-    let manager = DownloadManager::new(store.clone(), settings);
-    let item = DownloadItem::new(7, &pseudo, "gone", &dest);
-    item.set_status(DownloadStatus::Done);
-    store.append(&item);
-
-    // Explicit delete trashes real files and drops the row; no session entry offline.
-    assert!(
-        glib::MainContext::default()
-            .block_on(manager.delete_download_async(7))
-            .is_ok()
-    );
-    quiesce(&glib::MainContext::default());
-    assert!(!file.exists());
-    assert_eq!(store.n_items(), 0);
-    assert!(crate::torrent::archive_path_for_url(&pseudo).is_none());
-    // Undo the test's own Trash litter.
-    let trash = glib::user_data_dir().join("Trash");
-    let _ = std::fs::remove_file(trash.join("files/foo"));
-    let _ = std::fs::remove_file(trash.join("info/foo.trashinfo"));
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn remove_keeps_torrent_archive_for_undo() {
-    let (_lock, _loop) = test_locks();
-    let _qf = test_queue_file("torrent-remove");
-    let settings = test_settings();
-    // Occupy the only slot so nothing spawns a real engine below.
-    settings.set_int("max-concurrent", 1).unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
-    let holder = tokio_rt().spawn(async {
-        tokio::time::sleep(Duration::from_secs(3600)).await;
-    });
-    manager.running.borrow_mut().insert(99, holder);
-    let stem = format!("grab-undo-{}", std::process::id());
-    let item = glib::MainContext::default()
-        .block_on(manager.enqueue_torrent_file_async(
-            single_torrent_bytes(),
-            &format!("{stem}.torrent"),
-            None,
-            None,
-        ))
-        .unwrap();
-    let id = item.id();
-    let url = item.url().to_string();
-    // Remove drops the row but keeps the archive so Undo can re-add the same URL.
-    manager.remove(id);
-    assert_eq!(manager.store().n_items(), 0);
-    assert!(
-        crate::torrent::archive_path_for_url(&url).is_some_and(|p| p.exists()),
-        "remove must keep the archive for Undo"
-    );
-    // Teardown BEFORE restoring keys (see rejects_relative_download_dir).
-    manager.cancel_all();
-    crate::torrent::delete_archive_for_url(&url);
-    assert!(crate::torrent::archive_path_for_url(&url).is_none());
-    settings.set_int("max-concurrent", 3).unwrap();
+    assert!(bad_scheme.unwrap_err().contains("Unsupported scheme"));
 }
 
 #[test]
@@ -3021,261 +2777,6 @@ fn delete_download_removes_file_and_row() {
     quiesce(&glib::MainContext::default());
     assert_eq!(store.n_items(), 0);
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn magnet_delete_trashes_recorded_subfolder() {
-    let (_lock, _loop) = test_locks();
-    let _qf = test_queue_file("magnet-subfolder");
-    let settings = test_settings();
-    // Occupy the only slot so nothing spawns a real engine below.
-    settings.set_int("max-concurrent", 1).unwrap();
-    // Home-backed dir: GIO refuses to trash across filesystems like /tmp.
-    let dir = glib::user_data_dir().join(format!("grab-magnet-sub-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    settings
-        .set_string("download-dir", &dir.to_string_lossy())
-        .unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
-    let holder = tokio_rt().spawn(async {
-        tokio::time::sleep(Duration::from_secs(3600)).await;
-    });
-    manager.running.borrow_mut().insert(99, holder);
-    let item = manager
-        .enqueue(
-            "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3&dn=gone",
-            None,
-            None,
-        )
-        .unwrap();
-    // Enqueue records the engine subfolder: no archive exists to recompute it at delete time.
-    let folder = dir.join("gone");
-    assert_eq!(
-        std::path::PathBuf::from(item.output_dir().to_string()),
-        folder
-    );
-    // Simulate engine output: finished row renamed, payload inside the recorded subfolder.
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("real-name.bin"), b"data").unwrap();
-    item.set_filename("real-name.bin");
-    item.set_status(DownloadStatus::Done);
-    assert!(
-        glib::MainContext::default()
-            .block_on(manager.delete_download_async(item.id()))
-            .is_ok()
-    );
-    // Metadata-less magnet: output directory ownership is unknown.
-    // Delete removes the queue row but leaves the directory untouched.
-    assert!(folder.exists());
-    assert!(folder.join("real-name.bin").exists());
-    assert_eq!(manager.store().n_items(), 0);
-    let _ = std::fs::remove_dir_all(&dir);
-    // Teardown BEFORE restoring keys (see rejects_relative_download_dir).
-    manager.cancel_all();
-    // The Done status schedules a finished-row sizing task. Drain it before
-    // releasing MAIN_LOOP_LOCK so another test thread cannot reap its GLib future.
-    drain_sizing(&manager);
-    let _ = std::fs::remove_dir_all(&dir);
-    settings.set_int("max-concurrent", 3).unwrap();
-}
-
-#[test]
-fn finish_cleans_untoggled_placeholders() {
-    // Two-file archive ("a.txt", "sub/b.txt"), only the first kept.
-    let stem = format!("grab-cleanup-{}", std::process::id());
-    let pseudo =
-        crate::torrent::archive_torrent_file(&format!("{stem}.torrent"), &multi_torrent_bytes())
-            .unwrap();
-    crate::torrent::stage_selection(&pseudo, vec![0]);
-    // Fake engine output: kept file plus untoggled leftovers.
-    let folder = std::env::temp_dir().join(format!("grab-cleanup-{stem}"));
-    std::fs::create_dir_all(folder.join("sub")).unwrap();
-    std::fs::write(folder.join("a.txt"), b"kept").unwrap();
-    std::fs::write(folder.join("sub").join("b.txt"), b"").unwrap();
-    let selected = crate::torrent::get_selection(&pseudo).unwrap();
-    // Finished drops the URL-scoped selection before its deferred worker runs.
-    // Passing the snapshot must still remove untoggled placeholders.
-    crate::torrent::drop_selection(&pseudo);
-    crate::torrent::cleanup_unselected(&folder, &pseudo, &selected);
-    assert!(folder.join("a.txt").exists());
-    assert!(!folder.join("sub").exists());
-    assert!(folder.exists());
-    crate::torrent::delete_archive_for_url(&pseudo);
-    let _ = std::fs::remove_dir_all(&folder);
-}
-
-#[test]
-fn delete_download_trashes_torrent_subfolder() {
-    let (_lock, _loop) = test_locks();
-    let _qf = test_queue_file("del-subfolder");
-    let settings = test_settings();
-    // Home-backed dir: GIO refuses to trash across filesystems like /tmp.
-    let dir = glib::user_data_dir().join(format!("grab-delsub-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let dest = dir.to_string_lossy().into_owned();
-    // Meta name ("bar") differs from archive stem: folder is dest/<meta-name>/.
-    // multi_torrent_bytes() contains a.txt and sub/b.txt (owned).
-    let pseudo =
-        crate::torrent::archive_torrent_file("mymeta.torrent", &multi_torrent_bytes()).unwrap();
-    let folder = dir.join("bar");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("a.txt"), b"owned").unwrap();
-    std::fs::write(folder.join("unrelated.txt"), b"keep").unwrap();
-
-    let store = gio::ListStore::new::<DownloadItem>();
-    let manager = DownloadManager::new(store.clone(), settings);
-    let item = DownloadItem::new(9, &pseudo, "mymeta", &dest);
-    item.set_status(DownloadStatus::Done);
-    store.append(&item);
-
-    assert!(
-        glib::MainContext::default()
-            .block_on(manager.delete_download_async(9))
-            .is_ok()
-    );
-    quiesce(&glib::MainContext::default());
-    // Owned file trashed, unrelated file survives, folder left in place.
-    assert!(!folder.join("a.txt").exists());
-    assert!(folder.join("unrelated.txt").exists());
-    assert!(folder.exists());
-    assert!(crate::torrent::archive_path_for_url(&pseudo).is_none());
-    assert_eq!(store.n_items(), 0);
-    // Undo the test's own Trash litter (metadata files were trashed).
-    let trash = glib::user_data_dir().join("Trash");
-    let _ = std::fs::remove_dir_all(trash.join("files/bar"));
-    let _ = std::fs::remove_file(trash.join("info/bar.trashinfo"));
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn delete_download_magnet_leaves_preexisting_folder() {
-    // P1 regression: pre-existing dir + unrelated file + magnet with same name
-    // + Delete => unrelated file survives, folder left in place.
-    let (_lock, _loop) = test_locks();
-    let _qf = test_queue_file("del-magnet-preexist");
-    let settings = test_settings();
-    let dir = glib::user_data_dir().join(format!("grab-delmag-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let dest = dir.to_string_lossy().into_owned();
-    // Pre-existing directory with unrelated file.
-    let folder = dir.join("My Magnet");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("unrelated.txt"), b"do not trash").unwrap();
-
-    let store = gio::ListStore::new::<DownloadItem>();
-    let manager = DownloadManager::new(store.clone(), settings);
-    // Magnet URL (no archive).
-    let magnet = "magnet:?xt=urn:btih:1234567890123456789012345678901234567890&dn=My+Magnet";
-    let item = DownloadItem::new(10, magnet, "My Magnet", &dest);
-    item.set_output_dir(folder.to_string_lossy().into_owned());
-    item.set_status(DownloadStatus::Done);
-    store.append(&item);
-
-    assert!(
-        glib::MainContext::default()
-            .block_on(manager.delete_download_async(10))
-            .is_ok()
-    );
-    quiesce(&glib::MainContext::default());
-    // Folder and unrelated file must survive.
-    assert!(folder.exists());
-    assert_eq!(
-        std::fs::read(folder.join("unrelated.txt")).unwrap(),
-        b"do not trash"
-    );
-    assert_eq!(store.n_items(), 0);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[cfg(unix)]
-#[test]
-fn torrent_delete_refuses_symlinked_subdirectory() {
-    // P1 regression: folder/sub -> outside/, outside/b.txt is precious.
-    // Torrent metadata lists sub/b.txt. Delete must not trash outside/b.txt.
-    use std::os::unix::fs::symlink;
-    let (_lock, _loop) = test_locks();
-    let _qf = test_queue_file("del-symlink");
-    let settings = test_settings();
-    let dir = glib::user_data_dir().join(format!("grab-delsym-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let dest = dir.to_string_lossy().into_owned();
-    let outside = dir.join("outside");
-    std::fs::create_dir_all(&outside).unwrap();
-    std::fs::write(outside.join("b.txt"), b"precious").unwrap();
-    // Torrent folder with symlinked subdir.
-    let folder = dir.join("bar");
-    std::fs::create_dir_all(&folder).unwrap();
-    symlink(&outside, folder.join("sub")).unwrap();
-    // multi_torrent_bytes() contains sub/b.txt in its metadata.
-    let pseudo =
-        crate::torrent::archive_torrent_file("mymeta.torrent", &multi_torrent_bytes()).unwrap();
-
-    let store = gio::ListStore::new::<DownloadItem>();
-    let manager = DownloadManager::new(store.clone(), settings);
-    let item = DownloadItem::new(11, &pseudo, "mymeta", &dest);
-    item.set_output_dir(folder.to_string_lossy().into_owned());
-    item.set_status(DownloadStatus::Done);
-    store.append(&item);
-
-    assert!(
-        glib::MainContext::default()
-            .block_on(manager.delete_download_async(11))
-            .is_ok()
-    );
-    quiesce(&glib::MainContext::default());
-    // Precious file and symlink must survive.
-    assert_eq!(std::fs::read(outside.join("b.txt")).unwrap(), b"precious");
-    assert!(folder.join("sub").is_symlink());
-    assert_eq!(store.n_items(), 0);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[cfg(unix)]
-#[test]
-fn torrent_folder_delete_path_never_follows_a_planted_link() {
-    // The delete/trash path recomputes the engine's folder from the archive:
-    // a symlink planted at that leaf must dedupe to a fresh folder, never
-    // resolve through the link onto its target.
-    let stem = format!("grab-torrentguard-{}", std::process::id());
-    let pseudo =
-        crate::torrent::archive_torrent_file(&format!("{stem}.torrent"), &multi_torrent_bytes())
-            .unwrap();
-    let base = std::env::temp_dir().join(format!("grab-torrentguard-{stem}"));
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(&base).unwrap();
-    let dest = base.to_string_lossy().into_owned();
-
-    let outside = std::env::temp_dir().join(format!("grab-torrentguard-out-{stem}"));
-    let _ = std::fs::remove_dir_all(&outside);
-    std::fs::create_dir_all(&outside).unwrap();
-    std::fs::write(outside.join("precious.txt"), b"do not touch").unwrap();
-    // Meta name is "bar": the recomputed leaf is <dest>/bar.
-    let link = base.join("bar");
-    std::os::unix::fs::symlink(&outside, &link).unwrap();
-
-    // output_dir left empty: forces the recompute path, like rows whose
-    // folder was never recorded.
-    let item = DownloadItem::new(10, &pseudo, "mymeta", &dest);
-    assert!(item.output_dir().is_empty());
-    let folder = DownloadManager::torrent_folder(&item);
-    assert_ne!(
-        folder, link,
-        "the delete path must not resolve through the planted link"
-    );
-    assert!(
-        folder.is_dir()
-            && !std::fs::symlink_metadata(&folder)
-                .unwrap()
-                .file_type()
-                .is_symlink(),
-        "the delete path lands in a fresh real dir, not the link: {folder:?}"
-    );
-    assert!(outside.join("precious.txt").exists());
-    assert!(outside.read_dir().unwrap().count() == 1);
-
-    crate::torrent::delete_archive_for_url(&pseudo);
-    let _ = std::fs::remove_dir_all(&base);
-    let _ = std::fs::remove_dir_all(&outside);
 }
 
 #[test]
@@ -3699,7 +3200,7 @@ fn unremove_restores_started_for_single_connection_partial() {
 
 #[test]
 fn expand_playlist_rows_use_titled_subfolder() {
-    // Multi-item collections land in a titled subfolder, torrent-style; the
+    // Multi-item collections land in a titled subfolder; the
     // folder is reused, never suffixed, so repeats hit the new dedup errors.
     let (_q, _l) = test_locks();
     let _qf = test_queue_file("pl-subfolder");
@@ -3991,48 +3492,6 @@ fn history_restore_roundtrip() {
     // Drain the restored Done row's async sizing so no thread-bound future
     // outlives this test (glib thread guard, serial suite shares one context).
     drain_sizing(&m2);
-    let _ = std::fs::remove_file(&qf);
-}
-
-#[test]
-fn selection_survives_persist_restore() {
-    let _lock = lock_queue_file();
-    let qf = test_queue_file("selection-roundtrip");
-    let settings = test_settings();
-    settings.set_int("max-concurrent", 1).unwrap();
-    let m1 = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
-    // Occupy the only slot so nothing spawns a real engine below.
-    let holder = tokio_rt().spawn(async {
-        tokio::time::sleep(Duration::from_secs(3600)).await;
-    });
-    m1.running.borrow_mut().insert(99, holder);
-    // Archive + stage a selection like the intake dialog does.
-    let pseudo =
-        crate::torrent::archive_torrent_file("keep.torrent", &single_torrent_bytes()).unwrap();
-    crate::torrent::stage_selection(&pseudo, vec![0]);
-    let item = m1.enqueue(&pseudo, Some("/tmp/dl"), Some("keep")).unwrap();
-    assert_eq!(item.status(), DownloadStatus::Queued);
-    m1.persist_queue();
-    // The queue file carries the selection...
-    let text = std::fs::read_to_string(&qf).unwrap();
-    let queue: StoredQueue = serde_json::from_str(&text).unwrap();
-    assert_eq!(queue.items.len(), 1);
-    assert_eq!(queue.items[0].selected_files, Some(vec![0]));
-    // ...and restore re-stages it. Prune first to simulate restart wiping the map.
-    crate::torrent::prune_selections(&std::collections::HashSet::new());
-    let m2 = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
-    let holder2 = tokio_rt().spawn(async {
-        tokio::time::sleep(Duration::from_secs(3600)).await;
-    });
-    m2.running.borrow_mut().insert(99, holder2);
-    m2.restore_queue();
-    assert_eq!(m2.store().n_items(), 1);
-    assert_eq!(crate::torrent::get_selection(&pseudo), Some(vec![0]));
-    // Teardown: leave no Queued row behind and restore shared keys.
-    m1.cancel_all();
-    m2.cancel_all();
-    crate::torrent::delete_archive_for_url(&pseudo);
-    settings.set_int("max-concurrent", 3).unwrap();
     let _ = std::fs::remove_file(&qf);
 }
 
@@ -5961,7 +5420,7 @@ fn aggregate_downsamples_by_half() {
 }
 
 #[test]
-fn piece_bitmap_prefers_segment_then_torrent_then_bytes() {
+fn piece_bitmap_prefers_segment_then_bytes() {
     let _lock = lock_queue_file();
     let _qf = test_queue_file("piece-bitmap");
     let settings = test_settings();
@@ -5987,20 +5446,6 @@ fn piece_bitmap_prefers_segment_then_torrent_then_bytes() {
         manager.segment_state.borrow().get(&7).unwrap().done
     );
 
-    // Torrent haves win over bytes but lose nothing: no segment entry here.
-    let torrent = DownloadItem::new(
-        8,
-        "magnet:?xt=urn:btih:a94a8fe5ccb19ba61c4c0873d391e987982fbbd3&dn=t",
-        "t",
-        "/tmp/dl",
-    );
-    manager.store().append(&torrent);
-    // Magnets never byte-fill: no session haves yet, so empty.
-    torrent.set_progress(0.5);
-    assert!(manager.piece_bitmap(8).is_empty());
-    let haves = vec![true, false, true];
-    manager.torrent_pieces.borrow_mut().insert(8, haves.clone());
-    assert_eq!(manager.piece_bitmap(8), haves);
 }
 
 #[test]
@@ -7306,7 +6751,7 @@ fn enqueue_video_reserves_part_namespaced_stems() {
     let _notools = NoVideoTools::apply();
     let settings = test_settings();
     let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
-    let dest = std::env::temp_dir().join(format!("grab-video-reserve-{}", std::process::id()));
+    let dest = std::env::temp_dir().join(format!("katch-video-reserve-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).unwrap();
     std::fs::write(dest.join("Clip.video.mp4"), b"foreign").unwrap();
@@ -7353,7 +6798,7 @@ fn delete_download_trashes_video_sidecars() {
     let _qf = test_queue_file("video-del-sidecar");
     let settings = test_settings();
     // Home-backed dir: GIO refuses to trash across filesystems like /tmp.
-    let dir = glib::user_data_dir().join(format!("grab-video-del-{}", std::process::id()));
+    let dir = glib::user_data_dir().join(format!("katch-video-del-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let store = gio::ListStore::new::<DownloadItem>();
@@ -7432,7 +6877,7 @@ fn enqueue_video_reserves_subtitle_sidecar_stems() {
     let _notools = NoVideoTools::apply();
     let settings = test_settings();
     let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings);
-    let dest = std::env::temp_dir().join(format!("grab-video-reserve-srt-{}", std::process::id()));
+    let dest = std::env::temp_dir().join(format!("katch-video-reserve-srt-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).unwrap();
     std::fs::write(dest.join("Clip.en.srt"), b"foreign").unwrap();
@@ -7529,7 +6974,7 @@ fn video_proxy_failure_does_not_leave_live_state_or_stall_the_queue() {
         .unwrap();
     let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
     let id = 700_001 + std::process::id() as u64;
-    let dest_dir = std::env::temp_dir().join(format!("grab-video-proxy-failure-{id}"));
+    let dest_dir = std::env::temp_dir().join(format!("katch-video-proxy-failure-{id}"));
     let _ = std::fs::remove_dir_all(&dest_dir);
     std::fs::create_dir_all(&dest_dir).unwrap();
     let dest_dir = dest_dir.to_string_lossy().into_owned();
@@ -7597,187 +7042,6 @@ fn video_proxy_failure_does_not_leave_live_state_or_stall_the_queue() {
     settings
         .set_string(crate::settings::key::PROXY_HOST, "127.0.0.1")
         .unwrap();
-    settings
-        .set_int(crate::settings::key::MAX_CONCURRENT, 3)
-        .unwrap();
-    let _ = std::fs::remove_dir_all(&dest_dir);
-    let _ = std::fs::remove_file(qf);
-}
-
-#[test]
-fn torrent_blocklist_failure_starts_the_next_queued_row() {
-    let (_q, _l) = test_locks();
-    let qf = test_queue_file("torrent-blocklist-failure-wakes-queue");
-    let settings = test_settings();
-    settings
-        .set_int(crate::settings::key::MAX_CONCURRENT, 1)
-        .unwrap();
-    settings
-        .set_string(crate::settings::key::TORRENT_BLOCKLIST_URL, "not-a-url")
-        .unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
-    let id = 705_001 + std::process::id() as u64;
-    let dest_dir = std::env::temp_dir().join(format!("grab-torrent-blocklist-failure-{id}"));
-    let _ = std::fs::remove_dir_all(&dest_dir);
-    std::fs::create_dir_all(&dest_dir).unwrap();
-    let dest_dir_text = dest_dir.to_string_lossy().into_owned();
-
-    let magnet = "magnet:?xt=urn:btih:0123456789012345678901234567890123456789";
-    let torrent = DownloadItem::new(id, magnet, "torrent", &dest_dir_text);
-    let next = DownloadItem::new(
-        id + 1,
-        "http://127.0.0.1:9/next.bin",
-        "next.bin",
-        &dest_dir_text,
-    );
-    manager.store().append(&torrent);
-    manager.store().append(&next);
-
-    manager.spawn_torrent(
-        torrent.clone(),
-        magnet.to_string(),
-        dest_dir.join("torrent-output"),
-    );
-
-    assert_eq!(torrent.status(), DownloadStatus::Failed);
-    assert!(
-        wait_for_status(
-            &manager,
-            next.id(),
-            DownloadStatus::Failed,
-            Duration::from_secs(10),
-        ),
-        "the next queued row must be attempted after blocklist validation fails"
-    );
-    drain_engine(&manager, next.id());
-
-    settings
-        .set_string(crate::settings::key::TORRENT_BLOCKLIST_URL, "")
-        .unwrap();
-    settings
-        .set_int(crate::settings::key::MAX_CONCURRENT, 3)
-        .unwrap();
-    let _ = std::fs::remove_dir_all(&dest_dir);
-    let _ = std::fs::remove_file(qf);
-}
-
-#[test]
-fn torrent_proxy_failure_starts_the_next_queued_row() {
-    let (_q, _l) = test_locks();
-    let qf = test_queue_file("torrent-proxy-failure-wakes-queue");
-    let settings = test_settings();
-    settings
-        .set_int(crate::settings::key::MAX_CONCURRENT, 1)
-        .unwrap();
-    settings
-        .set_string(
-            crate::settings::key::PROXY_MODE,
-            crate::download_net::PROXY_MODE_MANUAL,
-        )
-        .unwrap();
-    settings
-        .set_string(crate::settings::key::PROXY_HOST, "")
-        .unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
-    let id = 706_001 + std::process::id() as u64;
-    let dest_dir = std::env::temp_dir().join(format!("grab-torrent-proxy-failure-{id}"));
-    let _ = std::fs::remove_dir_all(&dest_dir);
-    std::fs::create_dir_all(&dest_dir).unwrap();
-    let dest_dir_text = dest_dir.to_string_lossy().into_owned();
-
-    let magnet = "magnet:?xt=urn:btih:0123456789012345678901234567890123456789";
-    let torrent = DownloadItem::new(id, magnet, "torrent", &dest_dir_text);
-    let next = DownloadItem::new(
-        id + 1,
-        "http://127.0.0.1:9/next.bin",
-        "next.bin",
-        &dest_dir_text,
-    );
-    manager.store().append(&torrent);
-    manager.store().append(&next);
-
-    manager.spawn_torrent(
-        torrent.clone(),
-        magnet.to_string(),
-        dest_dir.join("torrent-output"),
-    );
-
-    assert_eq!(torrent.status(), DownloadStatus::Failed);
-    assert!(
-        wait_for_status(
-            &manager,
-            next.id(),
-            DownloadStatus::Failed,
-            Duration::from_secs(10),
-        ),
-        "the next queued row must be attempted after torrent proxy validation fails"
-    );
-    drain_engine(&manager, next.id());
-
-    settings
-        .set_string(crate::settings::key::PROXY_MODE, PROXY_MODE_SYSTEM)
-        .unwrap();
-    settings
-        .set_string(crate::settings::key::PROXY_HOST, "127.0.0.1")
-        .unwrap();
-    settings
-        .set_int(crate::settings::key::MAX_CONCURRENT, 3)
-        .unwrap();
-    let _ = std::fs::remove_dir_all(&dest_dir);
-    let _ = std::fs::remove_file(qf);
-}
-
-#[test]
-fn missing_archived_torrent_source_wakes_queue_without_registering_attempt() {
-    let (_q, _l) = test_locks();
-    let qf = test_queue_file("missing-archived-torrent-wakes-queue");
-    let settings = test_settings();
-    settings
-        .set_int(crate::settings::key::MAX_CONCURRENT, 1)
-        .unwrap();
-    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), settings.clone());
-    let id = 707_001 + std::process::id() as u64;
-    let dest_dir = std::env::temp_dir().join(format!("grab-missing-torrent-{id}"));
-    let _ = std::fs::remove_dir_all(&dest_dir);
-    std::fs::create_dir_all(&dest_dir).unwrap();
-    let dest_dir_text = dest_dir.to_string_lossy().into_owned();
-    let archived_path = glib::user_data_dir()
-        .join("grab")
-        .join("torrents")
-        .join(format!("missing-{id}.torrent"));
-    let archived_url = format!("torrent:{}", archived_path.display());
-    let missing = DownloadItem::new(id, &archived_url, "missing.torrent", &dest_dir_text);
-    let next = DownloadItem::new(
-        id + 1,
-        "http://127.0.0.1:9/next.bin",
-        "next.bin",
-        &dest_dir_text,
-    );
-    manager.store().append(&missing);
-    manager.store().append(&next);
-
-    manager.spawn_torrent(
-        missing.clone(),
-        archived_url,
-        dest_dir.join("torrent-output"),
-    );
-
-    assert_eq!(missing.status(), DownloadStatus::Failed);
-    assert!(
-        !manager.epoch.borrow().contains_key(&id),
-        "an invalid archived source must fail before attempt registration"
-    );
-    assert!(
-        wait_for_status(
-            &manager,
-            next.id(),
-            DownloadStatus::Failed,
-            Duration::from_secs(10),
-        ),
-        "the next queued row must be attempted after archive validation fails"
-    );
-    drain_engine(&manager, next.id());
-
     settings
         .set_int(crate::settings::key::MAX_CONCURRENT, 3)
         .unwrap();
@@ -8646,64 +7910,6 @@ fn ensure_contained_parent_checks_before_creating() {
 
     let _ = std::fs::remove_dir_all(&base);
     let _ = std::fs::remove_dir_all(&outside);
-}
-
-#[cfg(unix)]
-#[test]
-fn torrent_folder_refuses_recorded_path_swapped_for_symlink() {
-    // Recorded-branch guard: a symlink swapped in for the recorded folder
-    // after the finish must not be trusted — `cleanup_unselected`'s `is_dir`
-    // check follows the link, and `remove_file` would then delete through it
-    // onto the target.
-    let id = 928_000 + std::process::id() as u64;
-    let base = std::env::temp_dir().join(format!("grab-tfolder-{id}"));
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(&base).unwrap();
-
-    let recorded = base.join("recorded");
-    std::fs::create_dir_all(&recorded).unwrap();
-    let victim = base.join("victim");
-    std::fs::create_dir_all(&victim).unwrap();
-    std::fs::write(victim.join("keep.txt"), b"victim").unwrap();
-
-    let item = DownloadItem::new(
-        id,
-        "magnet:?xt=urn:btih:tfolder9e9aff",
-        "t.bin",
-        base.to_str().unwrap(),
-    );
-    // A real recorded dir is still honored (no over-refusal).
-    item.set_output_dir(recorded.to_str().unwrap());
-    assert_eq!(DownloadManager::torrent_folder(&item), recorded);
-
-    // Post-finish swap: the recorded folder becomes a link onto the victim dir.
-    std::fs::remove_dir(&recorded).unwrap();
-    std::os::unix::fs::symlink(&victim, &recorded).unwrap();
-    assert!(
-        recorded.is_dir(),
-        "test setup: the link must resolve for is_dir"
-    );
-
-    let folder = DownloadManager::torrent_folder(&item);
-    assert_ne!(
-        folder,
-        recorded,
-        "torrent_folder trusted the recorded path after it was swapped for a symlink: \
-         delete/cleanup would then run through the link onto {}",
-        victim.display()
-    );
-
-    // Dangling swap: the link target doesn't exist — still refused, since
-    // `symlink_metadata` sees the link itself without following it.
-    std::fs::remove_file(&recorded).unwrap();
-    std::os::unix::fs::symlink(base.join("no-such-target"), &recorded).unwrap();
-    let folder = DownloadManager::torrent_folder(&item);
-    assert_ne!(
-        folder, recorded,
-        "torrent_folder trusted a dangling symlink for the recorded path"
-    );
-
-    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[test]
@@ -10866,7 +10072,7 @@ fn single_entry_playlist_staged_import_keeps_collection_owner() {
     let _qf = test_queue_file("playlist-single-owner");
     let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
 
-    let root = std::env::temp_dir().join(format!("grab-playlist-single-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("katch-playlist-single-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let destination = root.join("One-entry playlist");
     std::fs::create_dir_all(&destination).expect("create playlist destination");
@@ -10913,7 +10119,7 @@ fn playlist_staged_import_extends_existing_owner_without_duplicate_children() {
     let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
     manager.shutdown_started.set(true);
 
-    let root = std::env::temp_dir().join(format!("grab-playlist-extend-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("katch-playlist-extend-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let destination = root.join("Shared playlist");
     std::fs::create_dir_all(&destination).expect("create playlist destination");
@@ -11020,7 +10226,7 @@ fn playlist_staged_import_restarts_a_downloading_owner_with_new_entries() {
     let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
     manager.shutdown_started.set(true);
 
-    let root = std::env::temp_dir().join(format!("grab-playlist-restart-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("katch-playlist-restart-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let destination = root.join("Restart playlist");
     std::fs::create_dir_all(&destination).expect("create playlist destination");

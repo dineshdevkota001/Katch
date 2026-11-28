@@ -190,11 +190,11 @@ pub fn download_argv(
         format!(
             "output.mode={}",
             serde_json::json!({
-                "start": format!("@GRAB:{event_nonce}:START:{{}}\n"),
-                "success": format!("@GRAB:{event_nonce}:DONE:{{}}\n"),
-                "skip": format!("@GRAB:{event_nonce}:SKIP:{{}}\n"),
-                "progress": format!("@GRAB:{event_nonce}:PROGRESS:?\n"),
-                "progress-total": format!("@GRAB:{event_nonce}:PROGRESS:{{3}}%\n"),
+                "start": format!("@KATCH:{event_nonce}:START:{{}}\n"),
+                "success": format!("@KATCH:{event_nonce}:DONE:{{}}\n"),
+                "skip": format!("@KATCH:{event_nonce}:SKIP:{{}}\n"),
+                "progress": format!("@KATCH:{event_nonce}:PROGRESS:?\n"),
+                "progress-total": format!("@KATCH:{event_nonce}:PROGRESS:{{3}}%\n"),
             })
         ),
     ];
@@ -424,11 +424,11 @@ mod tests {
             .expect("custom output mode must be configured");
         let mode: serde_json::Value =
             serde_json::from_str(mode).expect("custom output mode must be valid JSON");
-        assert_eq!(mode["start"], "@GRAB:test-run:START:{}\n");
-        assert_eq!(mode["success"], "@GRAB:test-run:DONE:{}\n");
-        assert_eq!(mode["skip"], "@GRAB:test-run:SKIP:{}\n");
-        assert_eq!(mode["progress"], "@GRAB:test-run:PROGRESS:?\n");
-        assert_eq!(mode["progress-total"], "@GRAB:test-run:PROGRESS:{3}%\n");
+        assert_eq!(mode["start"], "@KATCH:test-run:START:{}\n");
+        assert_eq!(mode["success"], "@KATCH:test-run:DONE:{}\n");
+        assert_eq!(mode["skip"], "@KATCH:test-run:SKIP:{}\n");
+        assert_eq!(mode["progress"], "@KATCH:test-run:PROGRESS:?\n");
+        assert_eq!(mode["progress-total"], "@KATCH:test-run:PROGRESS:{3}%\n");
     }
 
     #[test]

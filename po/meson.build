@@ -1,1 +1,1 @@
-i18n.gettext('grab', preset: 'glib')
+i18n.gettext('katch', preset: 'glib')

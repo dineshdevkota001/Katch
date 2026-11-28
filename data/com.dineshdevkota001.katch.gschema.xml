@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <schemalist>
-  <schema id="io.github.linuxuser67.Grab" path="/io/github/linuxuser67/Grab/">
+  <schema id="com.dineshdevkota001.katch" path="/com/dineshdevkota001/katch/">
     <key name="download-dir" type="s">
       <default>''</default>
       <summary>Download folder</summary>
@@ -52,7 +52,7 @@
     <key name="proxy-mode" type="s">
       <default>'system'</default>
       <summary>Proxy mode</summary>
-      <description>System honors the desktop proxy settings; manual uses the proxy below; direct disables proxying. Applies to newly started downloads; torrents always go direct.</description>
+      <description>System honors the desktop proxy settings; manual uses the proxy below; direct disables proxying. Applies to newly started downloads.</description>
     </key>
     <key name="proxy-type" type="s">
       <default>'socks5'</default>
@@ -88,54 +88,6 @@
       <default>true</default>
       <summary>Prevent sleep during downloads</summary>
       <description>Block system suspend while downloads are queued or running.</description>
-    </key>
-    <key name="torrent-seed-finished" type="b">
-      <default>false</default>
-      <summary>Seed finished torrents</summary>
-      <description>Keep uploading finished magnet downloads instead of pausing them.</description>
-    </key>
-    <key name="torrent-dht" type="b">
-      <default>true</default>
-      <summary>Use DHT for torrents</summary>
-      <description>Find torrent peers through the distributed hash table. Applies when the torrent engine first starts.</description>
-    </key>
-    <key name="torrent-upload-limit" type="s">
-      <default>''</default>
-      <summary>Torrent upload speed limit</summary>
-      <description>Torrent upload speed limit (e.g. 500K, 2M). Empty means unlimited.</description>
-    </key>
-    <key name="torrent-seed-ratio" type="d">
-      <default>0.0</default>
-      <range min="0.0" max="100.0"/>
-      <summary>Seed ratio limit</summary>
-      <description>Stop seeding after uploading this multiple of the download size. 0 means unlimited.</description>
-    </key>
-    <key name="torrent-seed-time" type="i">
-      <default>0</default>
-      <range min="0" max="43200"/>
-      <summary>Seed time limit in minutes</summary>
-      <description>Stop seeding this many minutes after finishing. 0 means unlimited.</description>
-    </key>
-    <key name="torrent-blocklist-url" type="s">
-      <default>""</default>
-      <summary>Torrent peer blocklist</summary>
-      <description>URL of a peer blocklist (eMule ipfilter.dat format) applied to every torrent. Empty means disabled. Applies when the torrent engine first starts.</description>
-    </key>
-    <key name="torrent-lsd" type="b">
-      <default>true</default>
-      <summary>Find torrent peers on the local network</summary>
-      <description>Discover torrent peers on the local network via Local Service Discovery. Applies when the torrent engine first starts.</description>
-    </key>
-    <key name="torrent-listen-port" type="i">
-      <default>0</default>
-      <range min="0" max="65535"/>
-      <summary>Torrent listen port</summary>
-      <description>Port for incoming torrent connections (enables seeding). 0 disables listening. Applies when the torrent engine first starts.</description>
-    </key>
-    <key name="torrent-upnp" type="b">
-      <default>false</default>
-      <summary>UPnP port forwarding for torrents</summary>
-      <description>Ask the router to forward the torrent listen port via UPnP. Only applies when a listen port is set. Applies when the torrent engine first starts.</description>
     </key>
     <key name="video-quality" type="s">
       <default>'1080p'</default>

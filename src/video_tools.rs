@@ -273,7 +273,7 @@ mod distro_package_tests {
 }
 
 /// Where on-demand tool installs keep the yt-dlp/ffmpeg binaries:
-/// `$XDG_DATA_HOME/grab/libs`. Both Flatpak and tarball/dev builds fetch here;
+/// `$XDG_DATA_HOME/katch/libs`. Both Flatpak and tarball/dev builds fetch here;
 /// `/app/bin` and PATH remain fallbacks for system-provided copies.
 ///
 /// Security: when both `XDG_DATA_HOME` and `HOME` are unset (broken container),
@@ -286,7 +286,7 @@ pub fn user_lib_dir() -> PathBuf {
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
     match base {
-        Some(b) => b.join("grab").join("libs"),
+        Some(b) => b.join("katch").join("libs"),
         None => {
             // Temp fallback: validate before use, but don't create here —
             // this is a getter, and the per-PID fallback never persists anyway.
@@ -294,7 +294,7 @@ pub fn user_lib_dir() -> PathBuf {
             let fallback =
                 std::env::temp_dir().join(format!("grab-fallback-data-{}", std::process::id()));
             if crate::download_net::validate_secure_dir(&fallback) || !fallback.exists() {
-                fallback.join("grab").join("libs")
+                fallback.join("katch").join("libs")
             } else {
                 // Validation failed: return nonexistent path.
                 PathBuf::from("/nonexistent-grab-lib-dir")
@@ -1151,7 +1151,7 @@ async fn latest_deno_release() -> Option<ReleaseAsset> {
     let handle = crate::runtime::tokio_rt().spawn(async move {
         let client = tool_client_builder_proxied()
             .ok()?
-            .user_agent(concat!("Grab/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Katch/", env!("CARGO_PKG_VERSION")))
             .build()
             .ok()?;
         let response = client
@@ -2280,11 +2280,11 @@ mod extractor_args_compat_tests {
     fn youtube_runtime_args_pin_deno_without_a_quickjs_fallback() {
         let with_path = ytdlp_runtime_args(
             "https://youtu.be/example",
-            Some(Path::new("/grab/libs/deno")),
+            Some(Path::new("/katch/libs/deno")),
         );
         assert_eq!(
             with_path.iter().map(String::as_str).collect::<Vec<_>>(),
-            vec!["--no-js-runtimes", "--js-runtimes", "deno:/grab/libs/deno"]
+            vec!["--no-js-runtimes", "--js-runtimes", "deno:/katch/libs/deno"]
         );
         let on_path = ytdlp_runtime_args("https://youtube.com/watch?v=example", None);
         assert_eq!(
@@ -2325,7 +2325,7 @@ async fn latest_ytdlp_release() -> Option<ReleaseAsset> {
     let handle = crate::runtime::tokio_rt().spawn(async move {
         let client = tool_client_builder_proxied()
             .ok()?
-            .user_agent(concat!("Grab/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Katch/", env!("CARGO_PKG_VERSION")))
             .build()
             .ok()?;
         let response = client
@@ -3399,7 +3399,7 @@ mod lib_dir_tests {
         std::fs::create_dir(&root).unwrap();
         // Looks like an attacker pre-created the predictable per-PID root.
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o777)).unwrap();
-        let dir = root.join("grab").join("libs");
+        let dir = root.join("katch").join("libs");
         let err = ensure_lib_dir_blocking(&dir).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
         assert!(!dir.exists(), "nothing is created inside a refused root");

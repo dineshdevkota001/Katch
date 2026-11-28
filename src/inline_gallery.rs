@@ -396,7 +396,7 @@ pub(crate) fn push_gallery_picker_page(
         referer,
         filter,
     } = source;
-    // Only the form opens a picker: another picker (playlist, torrent) may
+    // Only the form opens a picker: another picker (playlist) may
     // already own the card.
     if !crate::window_rows::form_is_visible(nav) {
         return None;

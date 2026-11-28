@@ -112,7 +112,7 @@ pub(crate) fn jar_from_export(text: &str) -> (Arc<reqwest::cookie::Jar>, usize) 
 /// cookie jar staged by a cold-start handoff or a worker started meanwhile.
 pub(crate) fn sweep_cookie_staging_before(startup_started_at: SystemTime) {
     // Only delete files owned by our uid: /tmp is shared, and another
-    // user's grab-cookies-*.txt is not ours to remove.
+    // user's katch-cookies-*.txt is not ours to remove.
     #[cfg(unix)]
     let my_uid = crate::download_net::current_uid();
     let owned_by_me = |path: &std::path::Path| -> bool {
@@ -145,7 +145,7 @@ pub(crate) fn sweep_cookie_staging_before(startup_started_at: SystemTime) {
             let name = name.to_str().unwrap_or("");
             // Only our cookie dumps and extension-handoff cookie files (the
             // latter are staged here too); never touch anything else.
-            if ((name.starts_with("grab-cookies-") && name.ends_with(".txt"))
+            if ((name.starts_with("katch-cookies-") && name.ends_with(".txt"))
                 || name.starts_with("grab-handoff-cookies-"))
                 && existed_before_startup(&entry.path())
             {
@@ -185,7 +185,7 @@ fn sweep_legacy_cookie_dumps(
         for entry in entries.filter_map(|e| e.ok()) {
             let name = entry.file_name();
             let name = name.to_str().unwrap_or("");
-            if name.starts_with("grab-cookies-")
+            if name.starts_with("katch-cookies-")
                 && name.ends_with(".txt")
                 && owned_by_me(&entry.path())
             {
@@ -213,7 +213,7 @@ impl StagedCookies {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         loop {
             let candidate = dir.join(format!(
-                "grab-cookies-{}-{}.txt",
+                "katch-cookies-{}-{}.txt",
                 std::process::id(),
                 SEQ.fetch_add(1, Ordering::Relaxed)
             ));
@@ -428,7 +428,7 @@ mod tests {
         let target = base.join("target");
         let link = base.join("legacy-root");
         std::fs::create_dir_all(&target).unwrap();
-        let stale_cookie = target.join("grab-cookies-old.txt");
+        let stale_cookie = target.join("katch-cookies-old.txt");
         std::fs::write(&stale_cookie, "secret cookie data").unwrap();
         symlink(&target, &link).unwrap();
 

@@ -40,7 +40,7 @@ struct Inner {
 
 /// The scrolled grid grows with small selections and scrolls after this cap.
 /// 420px leaves the card compact for a handful of entries while keeping a
-/// useful number visible in long galleries, playlists, and torrent pickers.
+/// useful number visible in long galleries and playlists.
 const MAX_PICKER_HEIGHT: i32 = 420;
 
 /// Cloneable handle to the picker widgets (Rc inside, clone is cheap).
@@ -98,7 +98,7 @@ fn ensure_gap_css() {
     if ONCE.set(()).is_ok() {
         let provider = gtk4::CssProvider::new();
         provider.load_from_bytes(&glib::Bytes::from_static(
-            b".grab-gallery-grid > child { margin: 3px; }",
+            b".katch-gallery-grid > child { margin: 3px; }",
         ));
         gtk4::style_context_add_provider_for_display(
             &gdk::Display::default().expect("grid gap CSS: no display"),
@@ -261,7 +261,7 @@ impl GalleryGrid {
         }
 
         let view = gtk4::GridView::builder()
-            .css_classes(["grab-gallery-grid"])
+            .css_classes(["katch-gallery-grid"])
             .model(&selection)
             .factory(&factory)
             // Start at one column for the empty model. `append` raises this

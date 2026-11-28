@@ -40,8 +40,8 @@ from _version import version_key
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CARGO_TOML = ROOT / "Cargo.toml"
 CARGO_LOCK = ROOT / "Cargo.lock"
-METAINFO = ROOT / "data" / "io.github.linuxuser67.Grab.metainfo.xml.in"
-APP_ID = "io.github.linuxuser67.Grab"
+METAINFO = ROOT / "data" / "com.dineshdevkota001.katch.metainfo.xml.in"
+APP_ID = "com.dineshdevkota001.katch"
 # Inside the app commit, the exported tree lives under /files (mounted at
 # /app); the flatpak metadata file sits beside it at /metadata.
 INSTALLED_METAINFO = f"/files/share/metainfo/{APP_ID}.metainfo.xml"
@@ -64,9 +64,9 @@ def lock_version() -> str:
     with CARGO_LOCK.open("rb") as fh:
         lock = tomllib.load(fh)
     for pkg in lock["package"]:
-        if pkg["name"] == "grab":
+        if pkg["name"] == "katch":
             return str(pkg["version"])
-    raise fail("Cargo.lock has no grab package")
+    raise fail("Cargo.lock has no katch package")
 
 
 def metainfo_versions(xml: str) -> list[str]:

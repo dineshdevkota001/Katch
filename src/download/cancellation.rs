@@ -157,9 +157,6 @@ impl DownloadManager {
             return;
         }
         if let Some(item) = self.find(id) {
-            if crate::torrent::is_torrent(&item.url()) {
-                crate::torrent::pause_download(id);
-            }
             if matches!(
                 item.status(),
                 DownloadStatus::Downloading | DownloadStatus::Paused
@@ -323,17 +320,12 @@ impl DownloadManager {
         }
         self.pending_names.borrow_mut().remove(&id);
         let had_segments = self.segment_state.borrow_mut().remove(&id).is_some();
-        self.torrent_pieces.borrow_mut().remove(&id);
         let mut partial_to_remove = None;
         if let Some(item) = self.find(id) {
             // Segmented partials have holes: without the bitmap cancel drops the file — unless the row may come back via Undo.
             // Return the path so callers can reserve it and unlink off the GTK thread.
             if had_segments && !keep_partial {
                 partial_to_remove = Some(item.file_path());
-            }
-            // Unfinished torrent rows drop their session entry but keep partial files, so cancel/retry and remove/Undo resume.
-            if crate::torrent::is_torrent(&item.url()) && item.status() != DownloadStatus::Done {
-                crate::torrent::forget_download(id);
             }
             // A removed row's status is moot, and a live one must keep Downloading so its Finished still lands.
             // A finished row is terminal: no command revives it, so Preserve must not clobber Done —

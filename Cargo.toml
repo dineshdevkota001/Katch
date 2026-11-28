@@ -1,12 +1,12 @@
 [package]
-name = "grab"
+name = "katch"
 version = "6.6.4"
 edition = "2024"
 # Keep in sync with the Flatpak SDK's rust-stable extension: the release
 # builds use org.freedesktop.Sdk.Extension.rust-stable//26.08, which ships
 # Rust 1.98.0. CI compiles with both latest stable and this MSRV.
 rust-version = "1.98"
-description = "A GNOME download manager (GTK 4 / libadwaita, reqwest backend)"
+description = "A KDE download manager (Kirigami, aria2c/wget backend)"
 license = "GPL-3.0-only"
 
 [dependencies]
@@ -63,10 +63,6 @@ getrandom = "0.4.3"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream", "socks", "cookies", "gzip", "brotli", "deflate"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
-# Torrent engine (magnet links). No default features: default-tls would pull
-# native-tls/OpenSSL; rust-tls keeps the rustls-only posture. reqwest 0.13
-# unifies with Grab's own dependency (same major, no duplicate stack).
-librqbit = { version = "9", default-features = false, features = ["rust-tls"] }
 gettext-rs = "0.8"
 # Video-page extraction (YouTube etc). Use the crate's tiered Moka + Redb
 # metadata cache; Grab scopes entries to the full extraction identity.

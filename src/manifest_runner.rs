@@ -7121,7 +7121,7 @@ segment-2.ts
 
         let ffmpeg = match resolve_manifest_ffmpeg(&[PathBuf::from("/usr/bin")]) {
             Ok(path) => path,
-            Err(error) if std::env::var_os("GRAB_REQUIRE_FFMPEG_MANIFEST").is_none() => {
+            Err(error) if std::env::var_os("KATCH_REQUIRE_FFMPEG_MANIFEST").is_none() => {
                 tracing::debug!(%error, "skipping AES-128 HLS integration test without FFmpeg");
                 return;
             }
@@ -7842,7 +7842,7 @@ segment-2.ts
 
         let ffmpeg = match resolve_manifest_ffmpeg(&[PathBuf::from("/usr/bin")]) {
             Ok(path) => path,
-            Err(error) if std::env::var_os("GRAB_REQUIRE_FFMPEG_MANIFEST").is_none() => {
+            Err(error) if std::env::var_os("KATCH_REQUIRE_FFMPEG_MANIFEST").is_none() => {
                 tracing::debug!(%error, "skipping incremental fMP4 HLS integration test without FFmpeg");
                 return;
             }
@@ -8168,7 +8168,7 @@ segment-2.ts
 
         let ffmpeg = match resolve_manifest_ffmpeg(&[PathBuf::from("/usr/bin")]) {
             Ok(path) => path,
-            Err(error) if std::env::var_os("GRAB_REQUIRE_FFMPEG_MANIFEST").is_none() => {
+            Err(error) if std::env::var_os("KATCH_REQUIRE_FFMPEG_MANIFEST").is_none() => {
                 tracing::debug!(%error, "skipping multi-rendition HLS integration test without FFmpeg");
                 return;
             }

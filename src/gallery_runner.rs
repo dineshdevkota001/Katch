@@ -225,7 +225,7 @@ pub async fn run_gallery_download_with_proxy(
     // interpolated into the shell script or subject to shell expansion.
     let mut cmd = Command::new("/bin/sh");
     crate::video_spawn::prepend_user_lib_to_path(&mut cmd);
-    cmd.arg("-c").arg("exec \"$@\" 2>&1").arg("grab-gallery-dl");
+    cmd.arg("-c").arg("exec \"$@\" 2>&1").arg("katch-gallery-dl");
     cmd.args(&argv);
     crate::video_spawn::apply_configured_proxy_env(&mut cmd, proxy);
     crate::video_spawn::apply_guarded_proxy_env(&mut cmd, guarded_proxy.as_deref());
@@ -235,7 +235,7 @@ pub async fn run_gallery_download_with_proxy(
     // Only the test fixture needs the nonce through its environment. Production
     // gallery-dl receives the run identity through its output templates.
     #[cfg(test)]
-    cmd.env("GRAB_GALLERY_EVENT_NONCE", &event_nonce);
+    cmd.env("KATCH_GALLERY_EVENT_NONCE", &event_nonce);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
     // Own process group + kill-on-drop: cancel/abort/shutdown drops this
@@ -460,7 +460,7 @@ mod tests {
         let tool = dir.join("fake-gallery-dl.sh");
         let completed = dir.join("one.jpg");
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"@GRAB:$GRAB_GALLERY_EVENT_NONCE:START:{}\"\nprintf '%s\\n' \"@GRAB:$GRAB_GALLERY_EVENT_NONCE:DONE:{}\"\nkill -KILL 0\n",
+            "#!/bin/sh\nprintf '%s\\n' \"@KATCH:$KATCH_GALLERY_EVENT_NONCE:START:{}\"\nprintf '%s\\n' \"@KATCH:$KATCH_GALLERY_EVENT_NONCE:DONE:{}\"\nkill -KILL 0\n",
             completed.display(),
             completed.display()
         );
@@ -505,7 +505,7 @@ mod tests {
         let first = dir.join("one.jpg");
         let second = dir.join("two.jpg");
         let script = format!(
-            "#!/bin/sh\n[ \"$PYTHONUNBUFFERED\" = \"1\" ] || exit 99\nprintf '%s\\n' \"@GRAB:$GRAB_GALLERY_EVENT_NONCE:START:{}\"\nprintf '@GRAB:%s:PROGRESS:50%%\\n' \"$GRAB_GALLERY_EVENT_NONCE\" >&2\nprintf '%s\\n' \"@GRAB:$GRAB_GALLERY_EVENT_NONCE:DONE:{}\"\nprintf '%s\\n' \"@GRAB:$GRAB_GALLERY_EVENT_NONCE:SKIP:{}\"\n",
+            "#!/bin/sh\n[ \"$PYTHONUNBUFFERED\" = \"1\" ] || exit 99\nprintf '%s\\n' \"@KATCH:$KATCH_GALLERY_EVENT_NONCE:START:{}\"\nprintf '@KATCH:%s:PROGRESS:50%%\\n' \"$KATCH_GALLERY_EVENT_NONCE\" >&2\nprintf '%s\\n' \"@KATCH:$KATCH_GALLERY_EVENT_NONCE:DONE:{}\"\nprintf '%s\\n' \"@KATCH:$KATCH_GALLERY_EVENT_NONCE:SKIP:{}\"\n",
             first.display(),
             first.display(),
             second.display(),

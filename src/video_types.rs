@@ -54,7 +54,7 @@ const VIDEO_DOMAINS: &[&str] = &[
 
 /// Decide whether `url` goes through the video extractor. Callers pass a fully
 /// qualified `http(s)` URL (normalization runs first); anything else
-/// (magnets, bare hosts, unknown schemes) is
+/// (bare hosts, unknown schemes) is
 /// [`VideoSource::Direct`](crate::media_types::VideoSource::Direct).
 pub fn classify(url: &str) -> crate::media_types::VideoSource {
     match url::Url::parse(url) {

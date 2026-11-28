@@ -37,7 +37,7 @@ pub(crate) enum EngineMsg {
     Progress {
         downloaded: u64,
         total: Option<u64>,
-        /// Torrent upload counters (HTTP sends zeros).
+        /// Upload counters (HTTP sends zeros).
         uploaded: u64,
         upload_bps: u64,
     },
@@ -101,8 +101,6 @@ pub(crate) enum EngineMsg {
         error: String,
         destination_reusable: bool,
     },
-    /// Torrent per-piece haves (500ms tick); replaces bitfield, redraws off progress ticks.
-    TorrentPieces(Vec<bool>),
     /// Free-form phase label (resolve/merge stages byte counters miss); next Progress tick renders over it.
     Phase(String),
 }

@@ -27,7 +27,7 @@ pub enum ProgressLine {
 pub fn parse_progress_line(line: &str, run_nonce: &str) -> ProgressLine {
     let line = line.strip_suffix('\n').unwrap_or(line);
 
-    if let Some(tagged) = line.strip_prefix("@GRAB:")
+    if let Some(tagged) = line.strip_prefix("@KATCH:")
         && let Some((nonce, event)) = tagged.split_once(':')
         && nonce == run_nonce
     {
@@ -124,7 +124,7 @@ mod tests {
 
     #[test]
     fn lifecycle_events_require_the_current_run_nonce() {
-        let event = "@GRAB:test-run:START:/tmp/a.jpg";
+        let event = "@KATCH:test-run:START:/tmp/a.jpg";
         assert_eq!(
             parse(event),
             ProgressLine::Started("/tmp/a.jpg".to_string())
@@ -133,7 +133,7 @@ mod tests {
             parse_progress_line(event, "another-run"),
             ProgressLine::Other(event.to_string())
         );
-        let progress = "@GRAB:test-run:PROGRESS:42%";
+        let progress = "@KATCH:test-run:PROGRESS:42%";
         assert_eq!(
             parse_progress_line(progress, "another-run"),
             ProgressLine::Other(progress.to_string())
@@ -150,7 +150,7 @@ mod tests {
     #[test]
     fn parse_started() {
         assert_eq!(
-            parse("@GRAB:test-run:START:/tmp/dest/image.jpg"),
+            parse("@KATCH:test-run:START:/tmp/dest/image.jpg"),
             ProgressLine::Started("/tmp/dest/image.jpg".to_string())
         );
     }
@@ -158,7 +158,7 @@ mod tests {
     #[test]
     fn parse_completed() {
         assert_eq!(
-            parse("@GRAB:test-run:DONE:/tmp/dest/image.jpg\n"),
+            parse("@KATCH:test-run:DONE:/tmp/dest/image.jpg\n"),
             ProgressLine::Completed("/tmp/dest/image.jpg".to_string())
         );
     }
@@ -166,7 +166,7 @@ mod tests {
     #[test]
     fn parse_skipped() {
         assert_eq!(
-            parse("@GRAB:test-run:SKIP:/tmp/dest/image.jpg\n"),
+            parse("@KATCH:test-run:SKIP:/tmp/dest/image.jpg\n"),
             ProgressLine::Skipped("/tmp/dest/image.jpg".to_string())
         );
     }
@@ -174,16 +174,16 @@ mod tests {
     #[test]
     fn parse_progress_percent_and_unknown_total() {
         assert_eq!(
-            parse("@GRAB:test-run:PROGRESS:42%"),
+            parse("@KATCH:test-run:PROGRESS:42%"),
             ProgressLine::Progress(Some(42))
         );
         assert_eq!(
-            parse("@GRAB:test-run:PROGRESS:?"),
+            parse("@KATCH:test-run:PROGRESS:?"),
             ProgressLine::Progress(None)
         );
         assert_eq!(
-            parse("@GRAB:test-run:PROGRESS:101%"),
-            ProgressLine::Other("@GRAB:test-run:PROGRESS:101%".to_string())
+            parse("@KATCH:test-run:PROGRESS:101%"),
+            ProgressLine::Other("@KATCH:test-run:PROGRESS:101%".to_string())
         );
     }
 
@@ -202,14 +202,14 @@ mod tests {
     #[test]
     fn feed_tracks_current_file_and_counts() {
         let mut p = GalleryProgress::new();
-        p.feed(parse("@GRAB:test-run:START:/a.jpg"));
+        p.feed(parse("@KATCH:test-run:START:/a.jpg"));
         assert_eq!(p.current_file_path.as_deref(), Some("/a.jpg"));
-        p.feed(parse("@GRAB:test-run:PROGRESS:42%"));
+        p.feed(parse("@KATCH:test-run:PROGRESS:42%"));
         assert_eq!(p.current_file_percent, Some(42));
-        p.feed(parse("@GRAB:test-run:DONE:/a.jpg"));
+        p.feed(parse("@KATCH:test-run:DONE:/a.jpg"));
         assert_eq!(p.current_file_path, None);
         assert_eq!(p.current_file_percent, None);
-        p.feed(parse("@GRAB:test-run:SKIP:/b.jpg"));
+        p.feed(parse("@KATCH:test-run:SKIP:/b.jpg"));
         assert_eq!(p.files_completed, 1);
         assert_eq!(p.files_skipped, 1);
         assert_eq!(p.files_done(), 2);

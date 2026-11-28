@@ -305,9 +305,7 @@ pub fn show(
 
     let proxy_mode = adw::ComboRow::builder()
         .title(gettext("Proxy"))
-        .subtitle(gettext(
-            "Torrents follow SOCKS5 proxies only. Changes take effect after restarting Grab.",
-        ))
+        .subtitle(gettext("Changes take effect after restarting Grab."))
         .build();
     {
         let labels = crate::download::proxy_mode_labels();
@@ -459,7 +457,7 @@ pub fn show(
     ) {
         let pairing_description = if crate::extension_server::pairing_secret_recovered() {
             gettext(
-                "The previous pairing code could not be read safely, so Grab generated a new one. Enter this code in the extension's settings to restore cookie forwarding.",
+                "The previous pairing code could not be read safely, so Katch generated a new one. Enter this code in the extension's settings to restore cookie forwarding.",
             )
         } else {
             gettext(
@@ -560,180 +558,6 @@ pub fn show(
     net_page.add(&net_group);
     // Place conditional controls after the Proxy selector group.
     net_page.add(&proxy_group);
-
-    let torrent_page = adw::PreferencesPage::builder()
-        .title(gettext("Torrent"))
-        .icon_name("network-workgroup-symbolic")
-        .build();
-
-    let share_group = adw::PreferencesGroup::builder()
-        .title(gettext("Sharing"))
-        .build();
-    let seed = adw::SwitchRow::builder()
-        .title(gettext("Seed finished downloads"))
-        .build();
-    seed.set_tooltip_text(Some(&gettext(
-        "Keep sharing the finished file with other downloaders",
-    )));
-    settings
-        .bind(crate::settings::key::TORRENT_SEED_FINISHED, &seed, "active")
-        .build();
-    share_group.add(&seed);
-    let seed_ratio = adw::SpinRow::builder()
-        .title(gettext("Seed to ratio"))
-        .subtitle(gettext(
-            "Stop seeding at this upload ratio. 0 means unlimited.",
-        ))
-        .adjustment(&gtk4::Adjustment::new(0.0, 0.0, 100.0, 0.1, 1.0, 0.0))
-        .digits(1)
-        .build();
-    seed_ratio.set_tooltip_text(Some(&gettext(
-        "Upload relative to download size; 2.0 means twice as much up as down",
-    )));
-    settings
-        .bind(
-            crate::settings::key::TORRENT_SEED_RATIO,
-            &seed_ratio,
-            "value",
-        )
-        .build();
-    seed.bind_property("active", &seed_ratio, "sensitive")
-        .sync_create()
-        .build();
-    share_group.add(&seed_ratio);
-    let seed_time = adw::SpinRow::builder()
-        .title(gettext("Seed time limit"))
-        .subtitle(gettext(
-            "Stop seeding this many minutes after finishing. 0 means unlimited.",
-        ))
-        .adjustment(&gtk4::Adjustment::new(0.0, 0.0, 43200.0, 5.0, 60.0, 0.0))
-        .build();
-    seed_time.set_tooltip_text(Some(&gettext(
-        "Counts from the moment your download finished",
-    )));
-    settings
-        .bind(crate::settings::key::TORRENT_SEED_TIME, &seed_time, "value")
-        .build();
-    seed.bind_property("active", &seed_time, "sensitive")
-        .sync_create()
-        .build();
-    share_group.add(&seed_time);
-    let listen_port = adw::SpinRow::builder()
-        .title(gettext("Listen port"))
-        .subtitle(gettext(
-            "Port for incoming connections. 0 disables listening. 1024+ recommended; binds all interfaces. Takes effect on restart.",
-        ))
-        .adjustment(&gtk4::Adjustment::new(0.0, 0.0, 65535.0, 1.0, 10.0, 0.0))
-        .build();
-    listen_port.set_tooltip_text(Some(&gettext(
-        "Required for effective seeding behind NAT; enable UPnP below to forward it automatically",
-    )));
-    settings
-        .bind(
-            crate::settings::key::TORRENT_LISTEN_PORT,
-            &listen_port,
-            "value",
-        )
-        .build();
-    seed.bind_property("active", &listen_port, "sensitive")
-        .sync_create()
-        .build();
-    share_group.add(&listen_port);
-    let upnp = adw::SwitchRow::builder()
-        .title(gettext("UPnP port forwarding"))
-        .subtitle(gettext(
-            "Ask the router to forward the listen port. Only applies when a listen port is set. Takes effect on restart.",
-        ))
-        .build();
-    upnp.set_tooltip_text(Some(&gettext(
-        "Lets the router forward the port automatically; without it, incoming connections fail behind NAT",
-    )));
-    settings
-        .bind(crate::settings::key::TORRENT_UPNP, &upnp, "active")
-        .build();
-    seed.bind_property("active", &upnp, "sensitive")
-        .sync_create()
-        .build();
-    share_group.add(&upnp);
-
-    let torrent_net_group = adw::PreferencesGroup::builder()
-        .title(gettext("Connectivity"))
-        .build();
-    let dht = adw::SwitchRow::builder()
-        .title(gettext("Use DHT"))
-        .subtitle(gettext(
-            "Find peers without trackers. Takes effect on restart.",
-        ))
-        .build();
-    dht.set_tooltip_text(Some(&gettext(
-        "Lets magnet links and trackerless torrents find peers",
-    )));
-    settings
-        .bind(crate::settings::key::TORRENT_DHT, &dht, "active")
-        .build();
-    torrent_net_group.add(&dht);
-    let lsd = adw::SwitchRow::builder()
-        .title(gettext("Find peers on the local network"))
-        .subtitle(gettext(
-            "Discover peers on your local network. Applies when the torrent engine first starts.",
-        ))
-        .build();
-    settings
-        .bind(crate::settings::key::TORRENT_LSD, &lsd, "active")
-        .build();
-    torrent_net_group.add(&lsd);
-    let upload_limit = adw::EntryRow::builder()
-        .title(gettext("Upload speed limit"))
-        .build();
-    upload_limit.set_tooltip_text(Some(&gettext(
-        "Per torrent, e.g. 500K, 2M; empty means unlimited",
-    )));
-    upload_limit.set_input_purpose(gtk4::InputPurpose::FreeForm);
-    settings
-        .bind(
-            crate::settings::key::TORRENT_UPLOAD_LIMIT,
-            &upload_limit,
-            "text",
-        )
-        .build();
-    mark_rate_row(&upload_limit);
-    torrent_net_group.add(&upload_limit);
-    let blocklist = adw::EntryRow::builder()
-        .title(gettext("Peer blocklist"))
-        .build();
-    blocklist.set_tooltip_text(Some(&gettext(
-        "URL of a peer blocklist (eMule ipfilter.dat format); empty means disabled. Fetched directly, bypassing any proxy.",
-    )));
-    blocklist.set_input_purpose(gtk4::InputPurpose::Url);
-    settings
-        .bind(
-            crate::settings::key::TORRENT_BLOCKLIST_URL,
-            &blocklist,
-            "text",
-        )
-        .build();
-    {
-        let icon = gtk4::Image::from_icon_name("dialog-error-symbolic");
-        icon.set_tooltip_text(Some(&gettext("Invalid URL")));
-        icon.set_visible(false);
-        blocklist.add_suffix(&icon);
-        let l = blocklist.clone();
-        let mark = move |row: &adw::EntryRow| {
-            let t = row.text().to_string();
-            let ok = crate::torrent::blocklist_url_of(t.trim()).is_ok();
-            if ok {
-                l.remove_css_class("error");
-                icon.set_visible(false);
-            } else {
-                l.add_css_class("error");
-                icon.set_visible(true);
-            }
-        };
-        mark(&blocklist);
-        blocklist.connect_changed(mark);
-    }
-    torrent_net_group.add(&blocklist);
-    torrent_page.add(&torrent_net_group);
 
     // Video pages resolve via yt-dlp tools; this page holds defaults plus tool setup.
     async fn inspect_tool_version(
@@ -958,7 +782,7 @@ pub fn show(
     // Overrides apply at sandbox startup: a running app can never observe the
     // grant, so no live re-check — the companion row says to restart instead.
     let cookies_restart_row = adw::ActionRow::builder()
-        .title(gettext("Restart Grab after running the command"))
+        .title(gettext("Restart Katch after running the command"))
         .activatable(false)
         .build();
     cookies_restart_row.set_visible(false);
@@ -1420,15 +1244,13 @@ pub fn show(
     video_page.add(&video_auth_group);
     video_page.add(&video_tools_group);
     dialog.add(&video_page);
-    // In-page group order: the General/Network/Media/Torrent taxonomy, keeping
+    // In-page group order: the General/Network/Media taxonomy, keeping
     // each family's related groups adjacent.
     advanced_page.add(&advanced_general_group);
     advanced_page.add(&advanced_media_group);
     advanced_page.add(&video_post_group);
     advanced_page.add(&video_live_group);
-    advanced_page.add(&share_group);
-    // Page order: Downloads, Media, Torrent, Network, Advanced (Advanced last).
-    dialog.add(&torrent_page);
+    // Page order: Downloads, Media, Network, Advanced (Advanced last).
     dialog.add(&net_page);
     dialog.add(&advanced_page);
     dialog.present(Some(parent));

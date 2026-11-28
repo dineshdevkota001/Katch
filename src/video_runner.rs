@@ -395,7 +395,7 @@ async fn run_video_playlist_download_inner(
     let event_nonce = crate::event_nonce::new_event_nonce().map_err(|error| {
         VideoError::Fetch(format!("couldn't generate yt-dlp event nonce: {error}"))
     })?;
-    let event_marker = format!("@GRAB:{event_nonce}:");
+    let event_marker = format!("@KATCH:{event_nonce}:");
     let playlist_info_path = info_json_path(job.item_id);
     let _info_guard = InfoJsonGuard::new(Some(playlist_info_path.clone()));
     let playlist_info_json = serde_json::to_vec(&playlist_json).map_err(VideoError::staging)?;

@@ -9,8 +9,8 @@ from pathlib import Path
 
 GETTEXT_CALL = re.compile(r"\b(?:gettext|ngettext|pgettext|npgettext)\s*\(")
 REQUIRED_DATA_SOURCES = {
-    "data/io.github.linuxuser67.Grab.desktop.in",
-    "data/io.github.linuxuser67.Grab.metainfo.xml.in",
+    "data/com.dineshdevkota001.katch.desktop.in",
+    "data/com.dineshdevkota001.katch.metainfo.xml.in",
 }
 
 

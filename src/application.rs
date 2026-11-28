@@ -33,186 +33,24 @@ fn appstream_release_version(version: &str) -> String {
         .replace("-rc.", "~rc.")
 }
 
-/// True for an http(s) URL pointing at a .torrent file (case-insensitive).
-fn is_remote_torrent_url(uri: &url::Url) -> bool {
-    matches!(uri.scheme(), "http" | "https")
-        && uri
-            .path()
-            .rsplit('.')
-            .next()
-            .is_some_and(|e| e.eq_ignore_ascii_case("torrent"))
-}
-
-/// How long a remote .torrent fetch may take overall (headers + body).
-/// Per-request, not on the shared client builder: a total timeout there
-/// would kill slow legitimate downloads too.
-const TORRENT_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// What went wrong fetching a remote .torrent.
-#[derive(Debug, PartialEq, Eq)]
-enum TorrentFetchError {
-    Failed(String),
-    TimedOut,
-    TooLarge,
-}
-
-/// Fetch a remote .torrent's bytes with a streaming size cap. Separated from
-/// the toast/picker plumbing so the timeout and the cap are unit-testable.
-async fn fetch_remote_torrent_bytes(
-    client: &reqwest::Client,
-    url: &str,
-    timeout: std::time::Duration,
-) -> Result<Vec<u8>, TorrentFetchError> {
-    // .torrent files are tiny; refuse absurd payloads before buffering them.
-    const MAX_TORRENT_BYTES: u64 = 10 * 1024 * 1024;
-    let failed = |e: reqwest::Error| {
-        if e.is_timeout() {
-            TorrentFetchError::TimedOut
-        } else {
-            TorrentFetchError::Failed(e.to_string())
-        }
-    };
-    let resp = client
-        .get(url)
-        .timeout(timeout)
-        .send()
-        .await
-        .map_err(failed)?;
-    let resp = resp.error_for_status().map_err(failed)?;
-    // Enforce the cap while streaming: content_length is advisory, so a
-    // hostile endpoint must not be able to fill memory before we notice.
-    let mut bytes = Vec::new();
-    {
-        use futures_util::StreamExt as _;
-        let mut stream = resp.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(failed)?;
-            if (bytes.len() as u64) + (chunk.len() as u64) > MAX_TORRENT_BYTES {
-                return Err(TorrentFetchError::TooLarge);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-    }
-    Ok(bytes)
-}
-
-/// Fetch a remote .torrent URL and run it through the torrent intake, mirroring
-/// the local .torrent file path: the picker for multi-file torrents, direct
-/// enqueue otherwise.
-async fn intake_remote_torrent(
-    manager: Rc<DownloadManager>,
-    toasts: Rc<adw::ToastOverlay>,
-    add_card: crate::inline_add::AddCard,
-    client: reqwest::Client,
-    url: String,
-    file_name: String,
-) -> Routed {
-    let fail = |msg: String| {
-        toasts.add_toast(crate::ui_util::plain_toast(&msg));
-    };
-    let fetch_url = url.clone();
-    let fetch_client = client.clone();
-    let fetch = crate::runtime::tokio_rt().spawn(async move {
-        fetch_remote_torrent_bytes(&fetch_client, &fetch_url, TORRENT_FETCH_TIMEOUT).await
-    });
-    let fetched = match fetch.await {
-        Ok(result) => result,
-        Err(e) => Err(TorrentFetchError::Failed(format!(
-            "torrent fetch task failed: {e}"
-        ))),
-    };
-    let bytes = match fetched {
-        Ok(b) => b,
-        Err(TorrentFetchError::TooLarge) => {
-            fail(gettext("That .torrent link is too large"));
-            return Routed::Failed;
-        }
-        Err(TorrentFetchError::TimedOut) => {
-            fail(format!(
-                "{}: {}",
-                gettext("Could not fetch that .torrent link"),
-                gettext("timed out")
-            ));
-            return Routed::Failed;
-        }
-        Err(TorrentFetchError::Failed(e)) => {
-            fail(format!(
-                "{}: {e}",
-                gettext("Could not fetch that .torrent link")
-            ));
-            return Routed::Failed;
-        }
-    };
-    let stem = std::path::Path::new(&file_name)
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "download".to_string());
-    // Parse off the GTK thread: bencode decode and the info-hash hash are
-    // CPU work on up to 10 MB.
-    let parsed = gio::spawn_blocking(move || {
-        let list = crate::torrent::torrent_file_list(&bytes).map_err(|error| error.to_string())?;
-        Ok::<_, String>((bytes, list))
-    })
-    .await;
-    let (bytes, (_tname, entries)) = match parsed {
-        Ok(Ok(data)) => data,
-        Ok(Err(e)) => {
-            fail(e);
-            return Routed::Failed;
-        }
-        Err(e) => {
-            tracing::warn!(error = ?e, "torrent parse worker failed");
-            fail(gettext("Could not read that .torrent file"));
-            return Routed::Failed;
-        }
-    };
-    // Multi-file torrents offer per-file switches in the inline picker's
-    // right-sliding page.
-    if entries.len() > 1 {
-        add_card.open_torrent_picker(file_name, bytes, entries);
-        // Picker opened, not queued: return OpenedCard (202) so the
-        // extension keeps the browser copy until the user chooses.
-        Routed::OpenedCard
-    } else {
-        if let Err(e) = manager
-            .enqueue_torrent_file_async(bytes, &stem, None, None)
-            .await
-        {
-            fail(e);
-            return Routed::Failed;
-        }
-        Routed::Queued
-    }
-}
-
 /// Restore the original URL from a browser-extension handoff.
 ///
-/// The extension sends `grab://<scheme>/<url-without-scheme>` (the `http://`
+/// The extension sends `katch://<scheme>/<url-without-scheme>` (the `http://`
 /// or `https://` prefix is carried as the first path segment because the
 /// custom scheme replaces it); the desktop entry registers Grab as the
-/// `x-scheme-handler/grab` handler. Older extension versions sent
-/// `grab://<url-without-scheme>` with no scheme marker — those default to
-/// https, the previous behavior. `grab://magnet:...` passes through as a
-/// magnet link. Anything that is not a `grab:` URI is returned unchanged.
-fn normalize_grab_uri(raw: &str) -> String {
+/// `x-scheme-handler/katch` handler. Older extension versions sent
+/// `katch://<url-without-scheme>` with no scheme marker — those default to
+/// https, the previous behavior. Anything that is not a `katch:` URI is
+/// returned unchanged.
+fn normalize_katch_uri(raw: &str) -> String {
     let Some(u) = raw
         .parse::<url::Url>()
         .ok()
-        .filter(|u| u.scheme() == "grab")
+        .filter(|u| u.scheme() == "katch")
     else {
         return raw.to_string();
     };
-    // Magnet links: match the raw text, because parsing turns the ':' into
-    // a query delimiter ("grab://magnet:?xt=..." parses with host "magnet").
-    // .get(..7): byte index 7 may split a multi-byte char in a crafted URI.
-    if let Some(rest) = raw.strip_prefix("grab://")
-        && rest
-            .get(..7)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("magnet:"))
-    {
-        return format!("magnet:{}", &rest[7..]);
-    }
-    let Some(rest) = u.as_str().strip_prefix("grab://") else {
+    let Some(rest) = u.as_str().strip_prefix("katch://") else {
         return raw.to_string();
     };
     let (scheme, rest) = match rest.split_once('/') {
@@ -237,9 +75,9 @@ fn handoff_goes_to_card(uri: &url::Url) -> bool {
             || crate::video::is_stream_manifest_url(uri.as_str()))
 }
 
-/// True for handoffs that would enqueue on their own: plain files, magnets,
-/// and remote `.torrent` fetches. The card is its own confirmation (its Add
-/// button) — handoffs landing there skip the dialog.
+/// True for handoffs that would enqueue on their own: plain files. The card
+/// is its own confirmation (its Add button) — handoffs landing there skip
+/// the dialog.
 fn grab_handoff_needs_confirm(uri: &url::Url) -> bool {
     !handoff_goes_to_card(uri)
 }
@@ -250,15 +88,14 @@ fn grab_handoff_needs_confirm(uri: &url::Url) -> bool {
 /// targets). Extension handoffs additionally confirm when the caller could
 /// not prove it is the paired extension: unpaired and legacy clients have no
 /// authenticated identity, so auto-add must not silently queue their direct
-/// files, magnets, or remote torrents. Card URLs still rely on the card's Add
-/// button in that case.
+/// files. Card URLs still rely on the card's Add button in that case.
 fn handoff_should_confirm(
-    via_grab: bool,
+    via_katch: bool,
     extension_authenticated: Option<bool>,
     uri: &url::Url,
     auto_add: bool,
 ) -> bool {
-    if !via_grab {
+    if !via_katch {
         return false;
     }
     let private = uri
@@ -267,16 +104,6 @@ fn handoff_should_confirm(
     let untrusted_extension =
         extension_authenticated == Some(false) && grab_handoff_needs_confirm(uri);
     private || untrusted_extension || (grab_handoff_needs_confirm(uri) && !auto_add)
-}
-
-/// `grab:` handoffs bypass the intake's URL normalization, so re-apply its
-/// userinfo rejection here: credentials must never be sent to a server as
-/// Basic auth on a torrent fetch.
-fn check_remote_torrent_uri(uri: &url::Url) -> Result<(), String> {
-    if !uri.username().is_empty() || uri.password().is_some() {
-        return Err(gettext("URLs with a username/password are not supported"));
-    }
-    Ok(())
 }
 
 /// Optional metadata that accompanies a browser or desktop handoff.
@@ -297,8 +124,8 @@ enum Routed {
     Failed,
 }
 
-/// Enqueue a URI that the handoff classifier has identified as a direct file
-/// or magnet. Separated from the GTK/toast routing so auto-add's queueing path
+/// Enqueue a URI that the handoff classifier has identified as a direct file.
+/// Separated from the GTK/toast routing so auto-add's queueing path
 /// can be exercised without networking or opening a confirmation dialog.
 async fn enqueue_direct_handoff(
     manager: &Rc<DownloadManager>,
@@ -314,59 +141,18 @@ async fn enqueue_direct_handoff(
         })
 }
 
-/// Route one opened URI: remote .torrent fetch, video card pre-fill, or plain
-/// enqueue. Extracted from `connect_open` so the extension-handoff confirm
-/// dialog can run it after the user approves.
+/// Route one opened URI: video card pre-fill, or plain enqueue. Extracted
+/// from `connect_open` so the extension-handoff confirm dialog can run it
+/// after the user approves.
 async fn route_open_uri(
     manager: Rc<DownloadManager>,
     toasts: Rc<adw::ToastOverlay>,
     add_card: crate::inline_add::AddCard,
-    settings: AppSettings,
+    _settings: AppSettings,
     uri: url::Url,
     handoff: HandoffExtras,
     public_host_lease: Option<std::sync::Arc<crate::download_net::PublicResolutionLease>>,
 ) -> Routed {
-    // Remote .torrent files: fetch the bytes and run the
-    // torrent intake instead of saving the .torrent itself.
-    if is_remote_torrent_url(&uri) {
-        if let Err(e) = check_remote_torrent_uri(&uri) {
-            toasts.add_toast(crate::ui_util::plain_toast(&e));
-            return Routed::Failed;
-        }
-        let url = uri.as_str().to_string();
-        // Decode percent-encoding and sanitize: the raw path would keep
-        // `My%20Show.torrent` as the stem `My%20Show`.
-        let file_name = crate::file_names::filename_from_url(uri.as_str());
-        // The fetch honors the proxy settings like any other download.
-        let proxy =
-            match crate::download_net::DownloadOptions::from_settings(&settings).proxy_config() {
-                Ok(p) => p,
-                Err(e) => {
-                    toasts.add_toast(crate::ui_util::plain_toast(&e));
-                    return Routed::Failed;
-                }
-            };
-        let client = match crate::download_net::http_client_for(
-            proxy.as_ref(),
-            handoff
-                .referer
-                .as_deref()
-                .map(|source| crate::referrer::RefererContext {
-                    source,
-                    target: uri.as_str(),
-                }),
-        ) {
-            Ok(c) => c,
-            Err(e) => {
-                toasts.add_toast(crate::ui_util::plain_toast(&e));
-                return Routed::Failed;
-            }
-        };
-        // Fetch the torrent first; the intake returns the appropriate Routed
-        // outcome (Queued/OpenedCard/Failed). The extension deletes the browser
-        // copy only on 200 (Queued).
-        return intake_remote_torrent(manager, toasts, add_card, client, url, file_name).await;
-    }
     // Anything over http(s) that isn't obviously a direct file takes the
     // inline card path (pre-filled): the card probes it with yt-dlp exactly
     // like a pasted URL. Plain enqueue would save a raw page — or a manifest
@@ -391,8 +177,8 @@ async fn route_open_uri(
     }
 }
 
-/// Single policy gate for an http(s)/magnet URI that arrived from outside the
-/// window: browser-extension POSTs and `grab:` links (`via_grab`) come from
+/// Single policy gate for an http(s) URI that arrived from outside the
+/// window: browser-extension POSTs and `grab:` links (`via_katch`) come from
 /// pages the user does not control; system-handler opens do not.
 ///
 /// - Handoffs that would enqueue on their own show the confirm dialog first,
@@ -414,7 +200,7 @@ async fn route_open_uri(
 fn dispatch_handoff(
     s: &State,
     uri: url::Url,
-    via_grab: bool,
+    via_katch: bool,
     extension_authenticated: Option<bool>,
     decision: Option<tokio::sync::oneshot::Sender<crate::extension_server::HandoffOutcome>>,
     expires_at: Option<std::time::Instant>,
@@ -427,7 +213,7 @@ fn dispatch_handoff(
         s.settings.clone(),
     );
     let requires_confirmation = handoff_should_confirm(
-        via_grab,
+        via_katch,
         extension_authenticated,
         &uri,
         settings.auto_add_downloads(),
@@ -435,7 +221,7 @@ fn dispatch_handoff(
     // Only a browser handoff that skips confirmation is untrusted. Confirmed
     // handoffs and user-entered URLs retain the normal proxy/resolver behavior.
     let mut public_host_lease = None;
-    if via_grab
+    if via_katch
         && !requires_confirmation
         && let Some(host) = uri.host_str()
         && !crate::download_net::is_local_or_private_host(host)
@@ -458,7 +244,7 @@ fn dispatch_handoff(
         public_host_lease = Some(lease);
     }
     if !requires_confirmation {
-        // Route async (remote torrent fetch needs to complete before ack).
+        // Route async (enqueue or card open needs to complete before ack).
         // The lease is transferred to an open card or held until enqueue has
         // acquired the queue-row reference.
         glib::spawn_future_local(async move {
@@ -579,20 +365,18 @@ fn handle_open_files(s: Rc<State>, files: Vec<gio::File>) {
         for f in files {
             // grab: links arrive here from the browser extension; restore
             // the original URL so the normal routing below applies.
-            let via_grab = f
+            let via_katch = f
                 .uri()
                 .parse::<url::Url>()
-                .is_ok_and(|u| u.scheme() == "grab");
-            let uri_text = normalize_grab_uri(&f.uri());
-            // magnet: links arrive here when Grab is the system's magnet
-            // handler; enqueue validates them like pasted links.
+                .is_ok_and(|u| u.scheme() == "katch");
+            let uri_text = normalize_katch_uri(&f.uri());
             if let Ok(uri) = uri_text.parse::<url::Url>()
-                && matches!(uri.scheme(), "http" | "https" | "magnet")
+                && matches!(uri.scheme(), "http" | "https")
             {
                 dispatch_handoff(
                     &s,
                     uri,
-                    via_grab,
+                    via_katch,
                     None,
                     None,
                     None,
@@ -600,59 +384,17 @@ fn handle_open_files(s: Rc<State>, files: Vec<gio::File>) {
                 );
                 continue;
             }
-            if let Some(path) = f.path() {
-                // .torrent files go to the torrent intake.
-                if path
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("torrent"))
-                {
-                    let (manager, toasts, add_card) =
-                        (s.manager.clone(), s.toasts.clone(), s.add_card.clone());
-                    let stem = path
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "download".to_string());
-                    let file_name = path
-                        .file_name()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| format!("{stem}.torrent"));
-                    glib::spawn_future_local(async move {
-                        // Read and parse off the GTK thread: a large multi-file
-                        // torrent must not stall the main loop.
-                        let loaded =
-                            gio::spawn_blocking(move || crate::torrent::load_torrent_file(&path))
-                                .await;
-                        let (bytes, _, entries) = match loaded {
-                            Ok(Ok(data)) => data,
-                            Ok(Err(e)) => {
-                                toasts.add_toast(crate::ui_util::plain_toast(&e.to_string()));
-                                return;
-                            }
-                            Err(e) => {
-                                tracing::warn!(error = ?e, "torrent read/parse worker failed");
-                                toasts.add_toast(crate::ui_util::plain_toast(&gettext(
-                                    "Could not read that .torrent file",
-                                )));
-                                return;
-                            }
-                        };
-                        // Multi-file torrents offer per-file switches in the
-                        // inline picker's right-sliding page.
-                        if entries.len() > 1 {
-                            add_card.open_torrent_picker(file_name, bytes, entries);
-                        } else if let Err(e) = manager
-                            .enqueue_torrent_file_async(bytes, &stem, None, None)
-                            .await
-                        {
-                            toasts.add_toast(crate::ui_util::plain_toast(&e));
-                        }
-                    });
-                    continue;
-                }
-                // Only .torrent files open as files now; anything else
-                // explains itself instead of queuing garbage rows.
+            if let Ok(uri) = uri_text.parse::<url::Url>()
+                && uri.scheme() == "magnet"
+            {
+                s.toasts.add_toast(crate::ui_util::plain_toast(
+                    &gettext("Unsupported scheme: {s} (use http/https)").replace("{s}", "magnet"),
+                ));
+                continue;
+            }
+            if f.path().is_some() {
                 s.toasts.add_toast(crate::ui_util::plain_toast(&gettext(
-                    "Only .torrent files can be opened directly",
+                    "This file cannot be opened",
                 )));
             }
         }
@@ -768,7 +510,7 @@ pub fn setup(app: &adw::Application) {
                     manager.wait_for_restore().await;
                     if manager.restore_failed() {
                         toasts.add_toast(crate::ui_util::plain_toast(&gettext(
-                            "Could not restore the saved queue. The original queue file was preserved; restart Grab to try again.",
+                            "Could not restore the saved queue. The original queue file was preserved; restart Katch to try again.",
                         )));
                     } else if !manager.is_shutting_down() {
                         card.widget().set_sensitive(true);
@@ -856,7 +598,7 @@ pub fn setup(app: &adw::Application) {
                         answer_handoff(decision, crate::extension_server::HandoffOutcome::Failed);
                         continue;
                     }
-                    // The extension sends the real URL (it unwraps grab:// in JS).
+                    // The extension sends the real URL (it unwraps katch:// in JS).
                     // The text is not echoed: it is attacker-controllable.
                     let Ok(uri) = url_text.parse::<url::Url>() else {
                         s.toasts.add_toast(crate::ui_util::plain_toast(&gettext(
@@ -864,7 +606,7 @@ pub fn setup(app: &adw::Application) {
                         )));
                         continue;
                     };
-                    if !matches!(uri.scheme(), "http" | "https" | "magnet") {
+                    if !matches!(uri.scheme(), "http" | "https") {
                         continue;
                     }
                     dispatch_handoff(
@@ -948,11 +690,10 @@ fn destructive_confirm(
 }
 
 /// Confirm dialog for browser-extension handoffs. Any web page can fire
-/// `grab:` links, so handoffs that would enqueue on their own (plain files,
-/// magnets, remote `.torrent` fetches) only proceed after an explicit OK —
-/// the body shows the URL so the user sees what they are approving. Video
-/// pages and stream manifests skip this: the New Download card's Add button
-/// is already the confirmation.
+/// `grab:` links, so handoffs that would enqueue on their own (plain files)
+/// only proceed after an explicit OK — the body shows the URL so the user
+/// sees what they are approving. Video pages and stream manifests skip this:
+/// the New Download card's Add button is already the confirmation.
 /// Whether a browser handoff's confirmation deadline has passed. Kept pure so
 /// the click-time guard is testable without a GTK dialog.
 fn handoff_approval_expired(expires_at: Option<std::time::Instant>) -> bool {
@@ -1204,7 +945,7 @@ fn register_actions(
                         // from_appdata aborts on a missing resource, so only
                         // use it when the catalog is registered: About must
                         // never crash the app.
-                        const METAINFO: &str = "/io/github/linuxuser67/Grab/metainfo.xml";
+                        const METAINFO: &str = "/com/dineshdevkota001/katch/metainfo.xml";
                         let registered =
                             gio::resources_lookup_data(METAINFO, gio::ResourceLookupFlags::NONE)
                                 .is_ok();
@@ -1215,16 +956,16 @@ fn register_actions(
                             // application version uses Cargo's '-'. Pass the AppStream
                             // spelling for release-note lookup to avoid a missing-release
                             // critical, then restore the user-facing package version.
-                            let appstream_version = appstream_release_version(env!("GRAB_VERSION"));
+                            let appstream_version = appstream_release_version(env!("KATCH_VERSION"));
                             let about =
                                 adw::AboutDialog::from_appdata(METAINFO, Some(&appstream_version));
-                            about.set_version(env!("GRAB_VERSION"));
+                            about.set_version(env!("KATCH_VERSION"));
                             about.set_application_icon(APP_ID);
                             about.set_license_type(gtk4::License::Gpl30Only);
                             about
                         } else {
                             let about = adw::AboutDialog::new();
-                            about.set_application_name("Grab");
+                            about.set_application_name("Katch");
                             about
                         };
                         about.present(Some(&s.window));
@@ -1311,13 +1052,11 @@ fn register_actions(
 #[cfg(test)]
 mod tests {
     use super::{
-        Routed, TorrentFetchError, appstream_release_version, check_remote_torrent_uri,
-        dispatch_open_files_or_defer, enqueue_direct_handoff, fetch_remote_torrent_bytes,
-        grab_handoff_needs_confirm, handoff_should_confirm, is_remote_torrent_url,
-        normalize_grab_uri, take_pending_open_files,
+        Routed, appstream_release_version, dispatch_open_files_or_defer, enqueue_direct_handoff,
+        grab_handoff_needs_confirm, handoff_should_confirm, normalize_katch_uri,
+        take_pending_open_files,
     };
     use crate::download::DownloadManager;
-    use gettextrs::gettext;
     use gtk4::gio;
     use gtk4::prelude::*;
 
@@ -1333,9 +1072,9 @@ mod tests {
         // SAFETY: serial test process; no other thread reads these variables
         // while this setup runs.
         unsafe {
-            std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
+            std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("KATCH_SCHEMA_DIR"));
             std::env::set_var("GSETTINGS_BACKEND", "memory");
-            std::env::set_var("GRAB_QUEUE_FILE", &queue_file);
+            std::env::set_var("KATCH_QUEUE_FILE", &queue_file);
         }
         let settings = crate::settings::AppSettings::new();
         settings
@@ -1453,7 +1192,7 @@ mod tests {
         dispatch_open_files_or_defer(
             None,
             &pending,
-            vec![gio::File::for_uri("grab://example.com/first.zip")],
+            vec![gio::File::for_uri("katch://example.com/first.zip")],
         );
         dispatch_open_files_or_defer(
             None,
@@ -1469,7 +1208,7 @@ mod tests {
                 .map(|file| file.uri().to_string())
                 .collect::<Vec<_>>(),
             vec![
-                "grab://example.com/first.zip".to_string(),
+                "katch://example.com/first.zip".to_string(),
                 "magnet:?xt=urn:btih:startup-intake".to_string(),
             ]
         );
@@ -1477,34 +1216,9 @@ mod tests {
     }
 
     #[test]
-    fn remote_torrent_url_detection() {
-        let yes = [
-            "https://example.com/ubuntu.torrent",
-            "https://example.com/x/UBUNTU.TORRENT?a=1",
-            "http://example.com:8080/a/b.torrent",
-            "grab://example.com/x.torrent",
-        ];
-        for raw in yes {
-            let normalized = normalize_grab_uri(raw);
-            let uri = normalized.parse::<url::Url>().unwrap();
-            assert!(is_remote_torrent_url(&uri), "input: {raw}");
-        }
-        let no = [
-            "https://example.com/ubuntu.iso",
-            "https://example.com/download?file=x.torrent",
-            "https://example.com/torrent/x",
-            "magnet:?xt=urn:btih:abc",
-        ];
-        for raw in no {
-            let uri = raw.parse::<url::Url>().unwrap();
-            assert!(!is_remote_torrent_url(&uri), "input: {raw}");
-        }
-    }
-
-    #[test]
     fn grab_uri_restores_https_scheme() {
         assert_eq!(
-            normalize_grab_uri("grab://example.com/file.zip"),
+            normalize_katch_uri("katch://example.com/file.zip"),
             "https://example.com/file.zip"
         );
     }
@@ -1512,7 +1226,7 @@ mod tests {
     #[test]
     fn grab_uri_keeps_query_and_fragment() {
         assert_eq!(
-            normalize_grab_uri("grab://example.com/watch?v=abc&t=42#frag"),
+            normalize_katch_uri("katch://example.com/watch?v=abc&t=42#frag"),
             "https://example.com/watch?v=abc&t=42#frag"
         );
     }
@@ -1520,7 +1234,7 @@ mod tests {
     #[test]
     fn grab_uri_keeps_port_and_path() {
         assert_eq!(
-            normalize_grab_uri("grab://example.com:8080/a/b?x=1"),
+            normalize_katch_uri("katch://example.com:8080/a/b?x=1"),
             "https://example.com:8080/a/b?x=1"
         );
     }
@@ -1534,14 +1248,14 @@ mod tests {
             "file:///home/user/x.torrent",
             "not a uri at all",
         ] {
-            assert_eq!(normalize_grab_uri(raw), raw, "input: {raw}");
+            assert_eq!(normalize_katch_uri(raw), raw, "input: {raw}");
         }
     }
 
     #[test]
     fn bare_grab_scheme_never_panics() {
         // Produces an unparseable URL that the open handler ignores.
-        let out = normalize_grab_uri("grab://");
+        let out = normalize_katch_uri("katch://");
         assert!(out.parse::<url::Url>().is_err());
     }
 
@@ -1550,7 +1264,7 @@ mod tests {
         // The original scheme is irretrievably lost if the extension strips
         // it: an http:// original must not silently become https://.
         assert_eq!(
-            normalize_grab_uri("grab://http/example.com/file.zip"),
+            normalize_katch_uri("katch://http/example.com/file.zip"),
             "http://example.com/file.zip"
         );
     }
@@ -1558,49 +1272,16 @@ mod tests {
     #[test]
     fn grab_uri_preserves_https_scheme() {
         assert_eq!(
-            normalize_grab_uri("grab://https/example.com/file.zip"),
+            normalize_katch_uri("katch://https/example.com/file.zip"),
             "https://example.com/file.zip"
         );
     }
 
     #[test]
-    fn grab_uri_passes_magnet_through() {
-        assert_eq!(
-            normalize_grab_uri("grab://magnet:?xt=urn:btih:abc123"),
-            "magnet:?xt=urn:btih:abc123"
-        );
-        // Scheme match is case-insensitive; the rest is untouched.
-        assert_eq!(
-            normalize_grab_uri("grab://MAGNET:?xt=urn:btih:abc123"),
-            "magnet:?xt=urn:btih:abc123"
-        );
-    }
-
-    #[test]
     fn grab_uri_unicode_prefix_never_panics() {
-        // Byte index 7 splits the multi-byte 'é': must not panic, just miss
-        // the magnet prefix and fall through to the https default.
-        let out = normalize_grab_uri("grab://xxxxxx\u{e9}yyy");
+        // Multi-byte characters in the host must not panic; they percent-encode.
+        let out = normalize_katch_uri("katch://xxxxxx\u{e9}yyy");
         assert_eq!(out, "https://xxxxxx%C3%A9yyy");
-    }
-
-    #[test]
-    fn remote_torrent_rejects_userinfo() {
-        // grab: handoffs bypass the intake's normalization, so credentials
-        // must be rejected here before they reach the HTTP client.
-        for raw in [
-            "https://user:pass@example.com/x.torrent",
-            "https://:pass@example.com/x.torrent",
-        ] {
-            let uri = raw.parse::<url::Url>().unwrap();
-            assert_eq!(
-                check_remote_torrent_uri(&uri),
-                Err(gettext("URLs with a username/password are not supported")),
-                "input: {raw}"
-            );
-        }
-        let ok = "https://example.com/x.torrent".parse::<url::Url>().unwrap();
-        assert_eq!(check_remote_torrent_uri(&ok), Ok(()));
     }
 
     #[test]
@@ -1609,7 +1290,6 @@ mod tests {
         for raw in [
             "https://example.com/file.zip",
             "http://example.com/file.zip",
-            "magnet:?xt=urn:btih:abc123",
             "https://example.com/x.torrent",
         ] {
             let uri = raw.parse::<url::Url>().unwrap();
@@ -1630,120 +1310,6 @@ mod tests {
         }
     }
 
-    /// Read one HTTP request's headers, then hand the socket back. Exiting
-    /// with the request unread makes the kernel RST the connection, which
-    /// would fail the fetch with "error sending request" instead of the
-    /// intended outcome.
-    fn read_request_headers(stream: &mut std::net::TcpStream) {
-        use std::io::Read as _;
-        let mut req = Vec::new();
-        let mut buf = [0u8; 1024];
-        loop {
-            match stream.read(&mut buf) {
-                Ok(0) => return,
-                Ok(n) => {
-                    req.extend_from_slice(&buf[..n]);
-                    if req.windows(4).any(|w| w == b"\r\n\r\n") {
-                        return;
-                    }
-                }
-                Err(_) => return,
-            }
-        }
-    }
-
-    fn test_client() -> reqwest::Client {
-        reqwest::Client::builder().build().unwrap()
-    }
-
-    #[tokio::test]
-    async fn torrent_fetch_returns_small_body() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        std::thread::spawn(move || {
-            use std::io::Write as _;
-            let (mut stream, _) = listener.accept().unwrap();
-            read_request_headers(&mut stream);
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ntiny"
-            )
-            .ok();
-        });
-        let out = fetch_remote_torrent_bytes(
-            &test_client(),
-            &format!("http://{addr}/x.torrent"),
-            std::time::Duration::from_secs(30),
-        )
-        .await;
-        assert_eq!(out, Ok(b"tiny".to_vec()));
-    }
-
-    #[tokio::test]
-    async fn torrent_fetch_times_out_on_tarpit() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        std::thread::spawn(move || {
-            use std::io::Read as _;
-            let (mut stream, _) = listener.accept().unwrap();
-            read_request_headers(&mut stream);
-            // Headers consumed, then silence: the client's per-request
-            // timeout must fire instead of hanging forever. The client
-            // drops the connection when it times out, so read until EOF
-            // instead of sleeping — the thread exits with the test
-            // instead of lingering for the old 30s sleep.
-            stream
-                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                .ok();
-            let mut buf = [0u8; 1024];
-            loop {
-                match stream.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(_) => continue,
-                    Err(_) => break,
-                }
-            }
-        });
-        let out = fetch_remote_torrent_bytes(
-            &test_client(),
-            &format!("http://{addr}/x.torrent"),
-            std::time::Duration::from_millis(300),
-        )
-        .await;
-        assert_eq!(out, Err(TorrentFetchError::TimedOut));
-    }
-
-    #[tokio::test]
-    async fn torrent_fetch_rejects_oversize_stream() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        std::thread::spawn(move || {
-            use std::io::Write as _;
-            let (mut stream, _) = listener.accept().unwrap();
-            read_request_headers(&mut stream);
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: 11534336\r\nConnection: close\r\n\r\n"
-            )
-            .ok();
-            // 11 MiB of zeros; the client must bail at the 10 MiB cap.
-            let zeros = [0u8; 65536];
-            for _ in 0..176 {
-                if stream.write_all(&zeros).is_err() {
-                    break;
-                }
-            }
-        });
-        let out = fetch_remote_torrent_bytes(
-            &test_client(),
-            &format!("http://{addr}/x.torrent"),
-            std::time::Duration::from_secs(30),
-        )
-        .await;
-        assert_eq!(out, Err(TorrentFetchError::TooLarge));
-    }
-
-    /// Every metainfo `<release version="...">` entry, in file order.
     fn metainfo_release_versions(xml: &str) -> Vec<String> {
         let marker = "<release version=\"";
         let mut out = Vec::new();
@@ -1818,7 +1384,7 @@ mod tests {
     /// the app version: a Cargo bump without a matching entry ships a stale one.
     #[test]
     fn metainfo_newest_release_matches_package_version() {
-        let xml = include_str!("../data/io.github.linuxuser67.Grab.metainfo.xml.in");
+        let xml = include_str!("../data/com.dineshdevkota001.katch.metainfo.xml.in");
         let newest = metainfo_release_versions(xml)
             .iter()
             .max_by_key(|v| version_key(v))
@@ -1832,7 +1398,7 @@ mod tests {
     /// `<release>`, so an out-of-order file shows the wrong version.
     #[test]
     fn metainfo_lists_newest_release_first() {
-        let xml = include_str!("../data/io.github.linuxuser67.Grab.metainfo.xml.in");
+        let xml = include_str!("../data/com.dineshdevkota001.katch.metainfo.xml.in");
         let versions = metainfo_release_versions(xml);
         // Normalize AppStream's '~' to Cargo's '-'.
         assert_eq!(
@@ -1893,11 +1459,6 @@ mod tests {
         // Card URLs already require the card's own Add button.
         let video = "https://example.com/watch?v=1".parse::<url::Url>().unwrap();
         assert!(!handoff_should_confirm(true, Some(false), &video, true));
-        // A magnet has no card, so an unpaired caller must confirm it too.
-        let magnet = "magnet:?xt=urn:btih:da39a3ee5e6b4b0d3255bfef95601890afd80709"
-            .parse::<url::Url>()
-            .unwrap();
-        assert!(handoff_should_confirm(true, Some(false), &magnet, true));
     }
 
     #[test]
@@ -1921,11 +1482,5 @@ mod tests {
         // Public hosts keep the old behavior: auto-add skips the dialog.
         let public = "https://example.com/file.zip".parse::<url::Url>().unwrap();
         assert!(!handoff_should_confirm(true, None, &public, true));
-        // Magnets have no host: unchanged.
-        let magnet = "magnet:?xt=urn:btih:da39a3ee5e6b4b0d3255bfef95601890afd80709"
-            .parse::<url::Url>()
-            .unwrap();
-        assert!(handoff_should_confirm(true, None, &magnet, false));
-        assert!(!handoff_should_confirm(true, None, &magnet, true));
     }
 }

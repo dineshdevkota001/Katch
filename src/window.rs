@@ -27,7 +27,7 @@ struct RowPlacement {
     group_id: Option<u64>,
 }
 
-pub const BACKGROUND_NOTIF_ID: &str = "grab-background";
+pub const BACKGROUND_NOTIF_ID: &str = "katch-background";
 
 /// Suspend block held through the desktop portal. `sub` watches its Response so
 /// a denial clears the hold instead of pretending to block. Both die with the
@@ -235,7 +235,7 @@ pub fn build_window(
 ) {
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("Grab")
+        .title("Katch")
         .default_width(settings.window_width().max(400))
         .default_height(settings.window_height().max(300))
         .width_request(360)
@@ -297,7 +297,7 @@ pub fn build_window(
     let section2 = gio::Menu::new();
     section2.append(Some(&gettext("Preferences")), Some("app.preferences"));
     section2.append(Some(&gettext("Keyboard Shortcuts")), Some("app.shortcuts"));
-    section2.append(Some(&gettext("About Grab")), Some("app.about"));
+    section2.append(Some(&gettext("About Katch")), Some("app.about"));
     menu.append_section(None, &section2);
     let menu_btn = gtk4::MenuButton::builder()
         .icon_name("open-menu-symbolic")

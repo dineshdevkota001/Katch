@@ -59,8 +59,8 @@ fn tools_available() -> bool {
     }
 
     assert!(
-        std::env::var_os("GRAB_REQUIRE_FFMPEG_MANIFEST").is_none(),
-        "GRAB_REQUIRE_FFMPEG_MANIFEST=1 requires both ffmpeg and ffprobe"
+        std::env::var_os("KATCH_REQUIRE_FFMPEG_MANIFEST").is_none(),
+        "KATCH_REQUIRE_FFMPEG_MANIFEST=1 requires both ffmpeg and ffprobe"
     );
     eprintln!("SKIP native manifest media integration tests: ffmpeg/ffprobe unavailable");
     false
@@ -5064,8 +5064,8 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
         Ok(ffmpeg) => ffmpeg,
         Err(error) => {
             assert!(
-                std::env::var_os("GRAB_REQUIRE_FFMPEG_MANIFEST").is_none(),
-                "GRAB_REQUIRE_FFMPEG_MANIFEST=1 requires a complete FFmpeg toolchain: {error}"
+                std::env::var_os("KATCH_REQUIRE_FFMPEG_MANIFEST").is_none(),
+                "KATCH_REQUIRE_FFMPEG_MANIFEST=1 requires a complete FFmpeg toolchain: {error}"
             );
             eprintln!("SKIP HLS runner fallback integration test: {error}");
             return;

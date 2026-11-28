@@ -51,7 +51,7 @@ jobs:
           path: |
             ~/.local/share/flatpak
             ~/.cache/flatpak
-          key: flatpak-sdk-${{ runner.os }}-${{ hashFiles('build-aux/io.github.linuxuser67.Grab.json') }}
+          key: flatpak-sdk-${{ runner.os }}-${{ hashFiles('build-aux/com.dineshdevkota001.katch.json') }}
           restore-keys: |
             flatpak-sdk-${{ runner.os }}-
 
@@ -62,7 +62,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/flatpak-builder
-          key: flatpak-builder-sources-${{ runner.os }}-${{ hashFiles('build-aux/io.github.linuxuser67.Grab.json', 'Cargo.lock') }}
+          key: flatpak-builder-sources-${{ runner.os }}-${{ hashFiles('build-aux/com.dineshdevkota001.katch.json', 'Cargo.lock') }}
           restore-keys: |
             flatpak-builder-sources-${{ runner.os }}-
 
@@ -77,7 +77,7 @@ jobs:
       - name: Install GNOME SDK and Platform
         timeout-minutes: 25
         run: |
-          RUNTIME=$(python3 -c "import json; print(json.load(open('build-aux/io.github.linuxuser67.Grab.json'))['runtime-version'])")
+          RUNTIME=$(python3 -c "import json; print(json.load(open('build-aux/com.dineshdevkota001.katch.json'))['runtime-version'])")
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y flathub "org.gnome.Platform//$RUNTIME" "org.gnome.Sdk//$RUNTIME"
 
@@ -91,7 +91,7 @@ jobs:
         run: >
           flatpak-builder ${{ inputs.force-clean && '--force-clean' || '' }} --user
           --repo=flatpak-repo --install-deps-from=flathub build
-          build-aux/io.github.linuxuser67.Grab.json
+          build-aux/com.dineshdevkota001.katch.json
 
       # Read back what the repo actually embeds before packing it: the
       # installed metainfo's newest release must match the tag, or a tag
@@ -111,11 +111,11 @@ jobs:
           fi
 
       - name: Bundle
-        run: flatpak build-bundle flatpak-repo Grab.flatpak io.github.linuxuser67.Grab
+        run: flatpak build-bundle flatpak-repo Katch.flatpak com.dineshdevkota001.katch
 
       - name: Upload build artifact for the caller
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: Grab.flatpak
-          path: Grab.flatpak
+          name: Katch.flatpak
+          path: Katch.flatpak
           retention-days: 14

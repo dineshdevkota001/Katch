@@ -155,33 +155,25 @@ fn playlist_count_label_zero_uses_plural() {
 
 #[test]
 fn row_media_live_wins_over_everything() {
-    // A live audio-only torrent page is still a live capture first.
+    // A live audio-only page is still a live capture first.
     assert_eq!(
-        row_media(true, true, true, true, false, "f.mp4"),
+        row_media(true, true, true, false, "f.mp4"),
         RowMedia::Live
     );
 }
 
 #[test]
-fn row_media_audio_beats_torrent_and_page() {
+fn row_media_audio_beats_page() {
     assert_eq!(
-        row_media(false, true, true, true, false, "f.mp4"),
+        row_media(false, true, true, false, "f.mp4"),
         RowMedia::Audio
-    );
-}
-
-#[test]
-fn row_media_torrent_beats_plain_video_page() {
-    assert_eq!(
-        row_media(false, false, true, true, false, "f.mp4"),
-        RowMedia::Torrent
     );
 }
 
 #[test]
 fn row_media_video_page_beats_plain_file() {
     assert_eq!(
-        row_media(false, false, false, true, false, "f.mp4"),
+        row_media(false, false, true, false, "f.mp4"),
         RowMedia::Video
     );
 }
@@ -190,11 +182,11 @@ fn row_media_video_page_beats_plain_file() {
 fn row_media_gallery_takes_priority() {
     // Gallery flag wins over all other types.
     assert_eq!(
-        row_media(true, true, true, true, true, "f.mp4"),
+        row_media(true, true, true, true, "f.mp4"),
         RowMedia::Gallery
     );
     assert_eq!(
-        row_media(false, false, false, false, true, "f.bin"),
+        row_media(false, false, false, true, "f.bin"),
         RowMedia::Gallery
     );
 }
@@ -202,7 +194,7 @@ fn row_media_gallery_takes_priority() {
 #[test]
 fn row_media_plain_direct_falls_back_to_file() {
     assert_eq!(
-        row_media(false, false, false, false, false, "f.bin"),
+        row_media(false, false, false, false, "f.bin"),
         RowMedia::File
     );
 }
@@ -210,11 +202,11 @@ fn row_media_plain_direct_falls_back_to_file() {
 #[test]
 fn row_media_gif_classified_as_image() {
     assert_eq!(
-        row_media(false, false, false, false, false, "animation.gif"),
+        row_media(false, false, false, false, "animation.gif"),
         RowMedia::Image
     );
     assert_eq!(
-        row_media(false, false, false, false, false, "photo.PNG"),
+        row_media(false, false, false, false, "photo.PNG"),
         RowMedia::Image
     );
 }
@@ -222,7 +214,7 @@ fn row_media_gif_classified_as_image() {
 #[test]
 fn row_media_direct_video_file() {
     assert_eq!(
-        row_media(false, false, false, false, false, "movie.mkv"),
+        row_media(false, false, false, false, "movie.mkv"),
         RowMedia::VideoFile
     );
 }
@@ -230,7 +222,7 @@ fn row_media_direct_video_file() {
 #[test]
 fn row_media_direct_audio_file() {
     assert_eq!(
-        row_media(false, false, false, false, false, "song.flac"),
+        row_media(false, false, false, false, "song.flac"),
         RowMedia::AudioFile
     );
 }
@@ -238,11 +230,11 @@ fn row_media_direct_audio_file() {
 #[test]
 fn row_media_document_and_archive() {
     assert_eq!(
-        row_media(false, false, false, false, false, "paper.pdf"),
+        row_media(false, false, false, false, "paper.pdf"),
         RowMedia::Document
     );
     assert_eq!(
-        row_media(false, false, false, false, false, "data.zip"),
+        row_media(false, false, false, false, "data.zip"),
         RowMedia::Archive
     );
 }
@@ -253,7 +245,6 @@ fn row_media_icon_names_are_real_adwaita_symbolic_names() {
     // name would render a broken-image icon in every row.
     assert_eq!(RowMedia::Live.icon_name(), "media-record-symbolic");
     assert_eq!(RowMedia::Audio.icon_name(), "audio-headphones-symbolic");
-    assert_eq!(RowMedia::Torrent.icon_name(), "network-workgroup-symbolic");
     assert_eq!(RowMedia::Video.icon_name(), "video-display-symbolic");
     assert_eq!(RowMedia::Gallery.icon_name(), "folder-pictures-symbolic");
     assert_eq!(RowMedia::Image.icon_name(), "image-x-generic-symbolic");
@@ -288,13 +279,13 @@ fn queue_row_resynced_after_picker_returns_to_form() {
     // SAFETY: UI tests run serially; no other thread reads these variables
     // while this process-global setup runs.
     unsafe {
-        std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
+        std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("KATCH_SCHEMA_DIR"));
         std::env::set_var("GSETTINGS_BACKEND", "memory");
     }
     gtk4::init().expect("gtk::init (run under Xvfb)");
 
     let app = libadwaita::Application::builder()
-        .application_id("io.github.linuxuser67.Grab.UiTest")
+        .application_id("com.dineshdevkota001.katch.UiTest")
         .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.register(None::<&gtk4::gio::Cancellable>)
@@ -433,13 +424,13 @@ fn status_views_use_gnome_adaptive_view_switcher() {
     // SAFETY: UI tests run serially; no other thread reads these variables
     // while this process-global setup runs.
     unsafe {
-        std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
+        std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("KATCH_SCHEMA_DIR"));
         std::env::set_var("GSETTINGS_BACKEND", "memory");
     }
     gtk4::init().expect("gtk::init (run under Xvfb)");
 
     let app = libadwaita::Application::builder()
-        .application_id("io.github.linuxuser67.Grab.AdaptiveViewSwitcherTest")
+        .application_id("com.dineshdevkota001.katch.AdaptiveViewSwitcherTest")
         .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.register(None::<&gtk4::gio::Cancellable>)
@@ -490,7 +481,7 @@ fn status_views_use_gnome_adaptive_view_switcher() {
 
         assert_eq!(
             window.title().as_deref(),
-            Some("Grab"),
+            Some("Katch"),
             "the window title must be the application name without a subtitle"
         );
         let failure_banner = find_widget_by_name(window.upcast_ref(), "download-failure-banner")

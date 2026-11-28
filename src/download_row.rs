@@ -6,7 +6,7 @@ use gtk4::glib::subclass::types::ObjectSubclassIsExt;
 
 /// Mutually exclusive structural role of a queue row.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, glib::Enum)]
-#[enum_type(name = "GrabDownloadRowRole")]
+#[enum_type(name = "KatchDownloadRowRole")]
 pub enum DownloadRowRole {
     #[default]
     Plain,
@@ -44,7 +44,7 @@ mod imp {
         pub progress: Cell<f64>,
         #[property(get, set)]
         pub detail: RefCell<String>,
-        /// Engine's real output folder for torrents; empty means unknown, use `file_path()`.
+        /// Engine's real output folder; empty means unknown, use `file_path()`.
         #[property(get, set)]
         pub output_dir: RefCell<String>,
         /// Unix timestamp when a scheduled download should start; 0 = not scheduled.
@@ -107,7 +107,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for DownloadItem {
-        const NAME: &'static str = "GrabDownloadItem";
+        const NAME: &'static str = "KatchDownloadItem";
         type Type = super::DownloadItem;
     }
 

@@ -1,9 +1,9 @@
 {
-  "app-id": "io.github.linuxuser67.Grab",
+  "app-id": "com.dineshdevkota001.katch",
   "runtime": "org.gnome.Platform",
   "runtime-version": "51",
   "sdk": "org.gnome.Sdk",
-  "command": "grab",
+  "command": "katch",
   "sdk-extensions": [
     "org.freedesktop.Sdk.Extension.rust-stable"
   ],
@@ -22,7 +22,7 @@
   ],
   "modules": [
     {
-      "name": "grab",
+      "name": "katch",
       "buildsystem": "meson",
       "builddir": true,
       "config-opts": [
@@ -30,14 +30,16 @@
       ],
       "build-options": {
         "env": {
-          "CARGO_NET_OFFLINE": "true"
+          "CARGO_NET_OFFLINE": "true",
+          "CFLAGS": "-O3 -march=x86-64-v2",
+          "CXXFLAGS": "-O3 -march=x86-64-v2",
+          "RUSTFLAGS": "-C target-cpu=x86-64-v2"
         }
       },
       "sources": [
         {
-          "type": "git",
-          "url": "https://github.com/Linuxuser67/Grab.git",
-          "tag": "v4.5.6"
+          "type": "dir",
+          "path": ".."
         },
         "cargo-sources.json",
         {

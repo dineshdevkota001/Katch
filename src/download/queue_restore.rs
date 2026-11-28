@@ -13,12 +13,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 struct RestoreSweepPlan {
-    referenced: HashSet<String>,
     live: HashSet<u64>,
     dest_dirs: HashSet<String>,
     state_keep: HashSet<(String, u64)>,
-    selections: Vec<(String, Vec<usize>)>,
-    session_urls: Option<Vec<String>>,
 }
 
 /// One validated queue entry awaiting the restore apply phase.
@@ -331,16 +328,12 @@ impl DownloadManager {
                 if manager.restore_should_abort() {
                     return RestoreOutcome::Failed;
                 }
-                let keep = match swept {
-                    Ok(keep) => keep,
-                    Err(error) => {
-                        tracing::error!(
-                            "download queue restore cleanup failed: {error}; preserving the saved queue"
-                        );
-                        return RestoreOutcome::Failed;
-                    }
-                };
-                Self::schedule_session_orphan_sweep(keep);
+                if let Err(error) = swept {
+                    tracing::error!(
+                        "download queue restore cleanup failed: {error}; preserving the saved queue"
+                    );
+                    return RestoreOutcome::Failed;
+                }
                 RestoreOutcome::Succeeded
             }
             Ok(Ok(None)) => RestoreOutcome::Succeeded,
@@ -495,7 +488,6 @@ impl DownloadManager {
         pending: Vec<PendingRestore>,
         existing_by_dir: &HashMap<String, Vec<String>>,
     ) -> RestoreSweepPlan {
-        let mut selections = Vec::new();
         {
             let _batch = self.batch_guard();
             // JSON parsing, validation and any necessary listings completed off-thread.
@@ -525,11 +517,6 @@ impl DownloadManager {
                     status => {
                         // Restore staging on the blocking worker after model
                         // insertion. The start gate remains closed until then.
-                        if let Some(sel) = p.item.selected_files.clone()
-                            && let Ok(url) = normalize_url(&p.item.url)
-                        {
-                            selections.push((url, sel));
-                        }
                         let mut restored_item = p.item.clone();
                         restored_item.status = status;
                         restored_item.segments = p.segments;
@@ -555,12 +542,6 @@ impl DownloadManager {
             }
         } // BatchGuard performs the consolidated persist/UI refresh/start attempt.
 
-        // Build immutable keep-sets while ListStore/GObjects are available on GTK.
-        let referenced: HashSet<String> = self
-            .items()
-            .map(|it| it.url().to_string())
-            .filter(|u| crate::torrent::is_torrent(u))
-            .collect();
         // Only rows that can still resume own staging: a Done row has
         // delivered, so anything it left in its dest dir is debris.
         let live: HashSet<u64> = self
@@ -576,49 +557,18 @@ impl DownloadManager {
             .filter(|it| it.status() != DownloadStatus::Done)
             .map(|it| (it.dest_dir(), it.id()))
             .collect();
-        let session_urls = crate::torrent::session_handle().is_some().then(|| {
-            self.items()
-                .filter(|it| {
-                    it.status() != DownloadStatus::Done && crate::torrent::is_torrent(&it.url())
-                })
-                .map(|it| it.url().to_string())
-                .collect()
-        });
         RestoreSweepPlan {
-            referenced,
             live,
             dest_dirs,
             state_keep,
-            selections,
-            session_urls,
         }
     }
 
-    fn run_restore_sweeps(plan: RestoreSweepPlan) -> Option<HashSet<String>> {
-        for (url, selected_files) in plan.selections {
-            crate::torrent::stage_selection(&url, selected_files);
-        }
-        crate::torrent::sweep_archives(&plan.referenced);
-        crate::torrent::prune_selections(&plan.referenced);
+    fn run_restore_sweeps(plan: RestoreSweepPlan) {
         for dest_dir in plan.dest_dirs {
             crate::video::sweep_dest_staging(std::path::Path::new(&dest_dir), &plan.live);
         }
         crate::video::sweep_state_staging(&plan.state_keep);
-        // Hashing reads each torrent archive: do it here, on the blocking pool,
-        // not while building the plan on the GTK thread.
-        plan.session_urls.map(|urls| {
-            urls.into_iter()
-                .filter_map(|url| crate::torrent::info_hash_for_url(&url))
-                .collect()
-        })
-    }
-
-    fn schedule_session_orphan_sweep(keep: Option<HashSet<String>>) {
-        if let Some(keep) = keep {
-            tokio_rt().spawn(async move {
-                crate::torrent::sweep_session_orphans(&keep).await;
-            });
-        }
     }
 }
 

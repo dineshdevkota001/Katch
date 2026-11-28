@@ -13,7 +13,7 @@ use crate::gallery_argv::GalleryFilter;
 use crate::gallery_probe::{GalleryItem, enumerate_gallery_files_streamed};
 
 /// Find gallery-dl on PATH, or return None to skip the test.
-/// If GRAB_REQUIRE_GALLERY_DL=1 and it's missing, panic (CI must have it).
+/// If KATCH_REQUIRE_GALLERY_DL=1 and it's missing, panic (CI must have it).
 fn find_gallery_dl() -> Option<PathBuf> {
     let found = std::env::var_os("PATH").and_then(|paths| {
         std::env::split_paths(&paths).find_map(|dir| {
@@ -21,8 +21,8 @@ fn find_gallery_dl() -> Option<PathBuf> {
             if p.is_file() { Some(p) } else { None }
         })
     });
-    if found.is_none() && std::env::var("GRAB_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
-        panic!("GRAB_REQUIRE_GALLERY_DL=1 but gallery-dl not found on PATH");
+    if found.is_none() && std::env::var("KATCH_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
+        panic!("KATCH_REQUIRE_GALLERY_DL=1 but gallery-dl not found on PATH");
     }
     found
 }
@@ -114,8 +114,8 @@ async fn gallery_integration_probe_download_resume() {
         return;
     };
     let Some((_server, port)) = start_server() else {
-        if std::env::var("GRAB_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
-            panic!("GRAB_REQUIRE_GALLERY_DL=1 but cannot bind to port 80 for integration test");
+        if std::env::var("KATCH_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
+            panic!("KATCH_REQUIRE_GALLERY_DL=1 but cannot bind to port 80 for integration test");
         }
         eprintln!("SKIP: cannot bind to port 80 (need root for integration test)");
         return;
@@ -129,10 +129,10 @@ async fn gallery_integration_probe_download_resume() {
         Ok(None) => panic!("probe returned None"),
         Err(e) if is_gallery_dl_internal_bug(&e) => {
             // Upstream gallery-dl bug: the binary crashes internally with
-            // AttributeError. Skip unless GRAB_REQUIRE_GALLERY_DL=1, in which
+            // AttributeError. Skip unless KATCH_REQUIRE_GALLERY_DL=1, in which
             // case fail with the full error.
-            if std::env::var("GRAB_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
-                panic!("gallery-dl internal bug (GRAB_REQUIRE_GALLERY_DL=1): {e:?}");
+            if std::env::var("KATCH_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
+                panic!("gallery-dl internal bug (KATCH_REQUIRE_GALLERY_DL=1): {e:?}");
             }
             eprintln!("SKIP: gallery-dl has an internal bug in this environment: {e:?}");
             return;
@@ -150,7 +150,7 @@ async fn gallery_integration_probe_download_resume() {
     );
 
     // 2. Download produces files.
-    let dest = std::env::temp_dir().join(format!("grab-gallery-test-{port}"));
+    let dest = std::env::temp_dir().join(format!("katch-gallery-test-{port}"));
     std::fs::create_dir_all(&dest).unwrap();
     let job = crate::gallery_argv::GalleryJob {
         item_id: 1,
@@ -174,8 +174,8 @@ async fn gallery_integration_probe_download_resume() {
         {
             Ok(r) => r,
             Err(e) if is_gallery_dl_internal_bug(&e) => {
-                if std::env::var("GRAB_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
-                    panic!("gallery-dl internal bug (GRAB_REQUIRE_GALLERY_DL=1): {e:?}");
+                if std::env::var("KATCH_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
+                    panic!("gallery-dl internal bug (KATCH_REQUIRE_GALLERY_DL=1): {e:?}");
                 }
                 eprintln!("SKIP: gallery-dl has an internal bug in this environment: {e:?}");
                 return;
@@ -206,8 +206,8 @@ async fn gallery_integration_probe_download_resume() {
         {
             Ok(r) => r,
             Err(e) if is_gallery_dl_internal_bug(&e) => {
-                if std::env::var("GRAB_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
-                    panic!("gallery-dl internal bug (GRAB_REQUIRE_GALLERY_DL=1): {e:?}");
+                if std::env::var("KATCH_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
+                    panic!("gallery-dl internal bug (KATCH_REQUIRE_GALLERY_DL=1): {e:?}");
                 }
                 eprintln!("SKIP: gallery-dl has an internal bug in this environment: {e:?}");
                 return;
@@ -233,8 +233,8 @@ async fn gallery_integration_filtered_download() {
         return;
     };
     let Some((_server, port)) = start_server() else {
-        if std::env::var("GRAB_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
-            panic!("GRAB_REQUIRE_GALLERY_DL=1 but cannot bind to port 80 for integration test");
+        if std::env::var("KATCH_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
+            panic!("KATCH_REQUIRE_GALLERY_DL=1 but cannot bind to port 80 for integration test");
         }
         eprintln!("SKIP: cannot bind to port 80 (need root for integration test)");
         return;
@@ -243,7 +243,7 @@ async fn gallery_integration_filtered_download() {
 
     // Filtered run: images only. The server also serves a video ahead of
     // the images; the filter must exclude it (3 of 4 items).
-    let dest = std::env::temp_dir().join(format!("grab-gallery-filter-{port}"));
+    let dest = std::env::temp_dir().join(format!("katch-gallery-filter-{port}"));
     std::fs::create_dir_all(&dest).unwrap();
     let job = crate::gallery_argv::GalleryJob {
         item_id: 2,
@@ -262,8 +262,8 @@ async fn gallery_integration_filtered_download() {
         match crate::gallery_runner::run_gallery_download(&job, &tool, None, None, |_| {}).await {
             Ok(r) => r,
             Err(e) if is_gallery_dl_internal_bug(&e) => {
-                if std::env::var("GRAB_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
-                    panic!("gallery-dl internal bug (GRAB_REQUIRE_GALLERY_DL=1): {e:?}");
+                if std::env::var("KATCH_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
+                    panic!("gallery-dl internal bug (KATCH_REQUIRE_GALLERY_DL=1): {e:?}");
                 }
                 eprintln!("SKIP: gallery-dl has an internal bug in this environment: {e:?}");
                 return;
@@ -285,8 +285,8 @@ async fn gallery_integration_range_indexes_filtered_files() {
         return;
     };
     let Some((_server, port)) = start_server() else {
-        if std::env::var("GRAB_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
-            panic!("GRAB_REQUIRE_GALLERY_DL=1 but cannot bind to port 80 for integration test");
+        if std::env::var("KATCH_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
+            panic!("KATCH_REQUIRE_GALLERY_DL=1 but cannot bind to port 80 for integration test");
         }
         eprintln!("SKIP: cannot bind to port 80 (need root for integration test)");
         return;
@@ -301,8 +301,8 @@ async fn gallery_integration_range_indexes_filtered_files() {
     let all = match enumerate_all(&tool, &url, GalleryFilter::All).await {
         Ok(items) => items,
         Err(e) if is_gallery_dl_internal_bug(&e) => {
-            if std::env::var("GRAB_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
-                panic!("gallery-dl internal bug (GRAB_REQUIRE_GALLERY_DL=1): {e:?}");
+            if std::env::var("KATCH_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
+                panic!("gallery-dl internal bug (KATCH_REQUIRE_GALLERY_DL=1): {e:?}");
             }
             eprintln!("SKIP: gallery-dl has an internal bug in this environment: {e:?}");
             return;
@@ -316,8 +316,8 @@ async fn gallery_integration_range_indexes_filtered_files() {
     let filtered = match enumerate_all(&tool, &url, filter).await {
         Ok(items) => items,
         Err(e) if is_gallery_dl_internal_bug(&e) => {
-            if std::env::var("GRAB_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
-                panic!("gallery-dl internal bug (GRAB_REQUIRE_GALLERY_DL=1): {e:?}");
+            if std::env::var("KATCH_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
+                panic!("gallery-dl internal bug (KATCH_REQUIRE_GALLERY_DL=1): {e:?}");
             }
             eprintln!("SKIP: gallery-dl has an internal bug in this environment: {e:?}");
             return;
@@ -334,7 +334,7 @@ async fn gallery_integration_range_indexes_filtered_files() {
     let range = crate::gallery_argv::range_spec(&[0]).expect("range for one pick");
     assert_eq!(range, "1");
 
-    let dest = std::env::temp_dir().join(format!("grab-gallery-range-{port}"));
+    let dest = std::env::temp_dir().join(format!("katch-gallery-range-{port}"));
     // A dest left over from a failed run would make gallery-dl skip files
     // and fail the count below for the wrong reason.
     std::fs::remove_dir_all(&dest).ok();
@@ -356,8 +356,8 @@ async fn gallery_integration_range_indexes_filtered_files() {
         match crate::gallery_runner::run_gallery_download(&job, &tool, None, None, |_| {}).await {
             Ok(r) => r,
             Err(e) if is_gallery_dl_internal_bug(&e) => {
-                if std::env::var("GRAB_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
-                    panic!("gallery-dl internal bug (GRAB_REQUIRE_GALLERY_DL=1): {e:?}");
+                if std::env::var("KATCH_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
+                    panic!("gallery-dl internal bug (KATCH_REQUIRE_GALLERY_DL=1): {e:?}");
                 }
                 eprintln!("SKIP: gallery-dl has an internal bug in this environment: {e:?}");
                 return;
@@ -392,7 +392,7 @@ async fn gallery_dl_sends_proxy_credentials_from_environment() {
         .set_nonblocking(true)
         .expect("make local proxy listener nonblocking");
     let proxy_addr = listener.local_addr().expect("read local proxy address");
-    let proxy_url = format!("http://grab:test-token@{proxy_addr}");
+    let proxy_url = format!("http://katch:test-token@{proxy_addr}");
     let (auth_tx, auth_rx) = std::sync::mpsc::channel();
     let proxy_thread = std::thread::spawn(move || {
         let expected = "Basic Z3JhYjp0ZXN0LXRva2Vu";
