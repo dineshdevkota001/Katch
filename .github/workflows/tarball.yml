@@ -3,8 +3,8 @@ name: Prebuilt tarball
 # Official prebuilt archives for third-party repackagers (e.g. FlatPark,
 # which wraps the vendor's own bytes and never builds from source).
 # Publishing a GitHub release (or manually dispatching with a tag) builds
-# the install tree from that tag inside the GNOME SDK — the same libc the
-# Flatpak runtime ships — and attaches Grab-<ver>-linux-<arch>.tar.gz back
+# the install tree from that tag inside the KDE SDK — the same libc the
+# Flatpak runtime ships — and attaches Katch-<ver>-linux-<arch>.tar.gz back
 # to the release, one per architecture (x86_64, aarch64). A .flatpak bundle
 # is deliberately NOT used here: it is not an accepted vendor payload.
 on:
@@ -46,8 +46,8 @@ jobs:
 
       # Restore dependency caches before any setup that may download GBs.
       # Keep the SDK independent from Cargo.lock so ordinary dependency updates
-      # do not invalidate the GNOME SDK and Rust extension cache.
-      - name: Cache GNOME SDK and Rust extension
+      # do not invalidate the KDE SDK and Rust extension cache.
+      - name: Cache KDE SDK and Rust extension
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -77,17 +77,15 @@ jobs:
         timeout-minutes: 20
         run: sudo apt-get install -y -qq flatpak
 
-      - name: Install GNOME SDK and Rust
+      - name: Install KDE SDK and Rust
         timeout-minutes: 25
         run: |
           RUNTIME=$(python3 -c "import json; print(json.load(open('build-aux/com.dineshdevkota001.katch.json'))['runtime-version'])")
           echo "RUNTIME=$RUNTIME" >> "$GITHUB_ENV"
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
           # The rust-stable extension follows freedesktop-sdk branches
-          # (YY.08), not GNOME branches: GNOME 50 -> 25.08, GNOME 51 ->
-          # 26.08. A stale pin installs fine but never mounts inside the
-          # SDK, so cargo goes missing. Keep in sync with runtime-version.
-          flatpak install --user -y flathub "org.gnome.Sdk//$RUNTIME" "org.freedesktop.Sdk.Extension.rust-stable//26.08"
+          # (YY.08). Keep in sync with the KDE runtime generation.
+          flatpak install --user -y flathub "org.kde.Sdk//$RUNTIME" "org.freedesktop.Sdk.Extension.rust-stable//26.08"
 
 
       # Same offline-vendor trick as the Flatpak build, done by hand:
@@ -97,7 +95,7 @@ jobs:
         timeout-minutes: 50
         run: |
           flatpak run --command=bash --filesystem="$PWD" --share=network \
-            --env=FLATPAK_ENABLE_SDK_EXT=rust-stable "org.gnome.Sdk//$RUNTIME" -c "
+            --env=FLATPAK_ENABLE_SDK_EXT=rust-stable "org.kde.Sdk//$RUNTIME" -c "
             set -eu
             cd \"$PWD\"
             export PATH=\"/usr/lib/sdk/rust-stable/bin:\$PATH\"
@@ -108,9 +106,6 @@ jobs:
             meson setup build --prefix=/usr --buildtype=release
             meson compile -C build
             DESTDIR=\"$PWD/staging\" meson install -C build
-            # gnome.post_install skips DESTDIR staging, so compile here: without
-            # gschemas.compiled the binary aborts on startup outside Flatpak.
-            glib-compile-schemas \"$PWD/staging/usr/share/glib-2.0/schemas\"
             "
 
       - name: Pack tarball
@@ -119,17 +114,17 @@ jobs:
           TARBALL_ARCH: ${{ matrix.tarball_arch }}
         run: |
           VER="${TAG#v}"
-          TARBALL="Grab-$VER-linux-$TARBALL_ARCH.tar.gz"
+          TARBALL="Katch-$VER-linux-$TARBALL_ARCH.tar.gz"
           tar -czf "$TARBALL" -C staging usr
           tar tzf "$TARBALL" | head -8
           ls -lh "$TARBALL"
-          test -f "staging/usr/bin/grab"
+          test -f "staging/usr/bin/katch"
 
       - name: Upload tarball build artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: Grab-tarball-${{ matrix.tarball_arch }}
-          path: Grab-*.tar.gz
+          name: Katch-tarball-${{ matrix.tarball_arch }}
+          path: Katch-*.tar.gz
           if-no-files-found: error
 
   publish:
@@ -146,7 +141,7 @@ jobs:
       - name: Download architecture tarballs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: Grab-tarball-*
+          pattern: Katch-tarball-*
           path: artifacts
           merge-multiple: true
 
@@ -157,6 +152,6 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          tarballs=(artifacts/Grab-*.tar.gz)
+          tarballs=(artifacts/Katch-*.tar.gz)
           test "${#tarballs[@]}" -eq 2
           gh release upload "$TAG" "${tarballs[@]}" --clobber

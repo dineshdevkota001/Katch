@@ -1,31 +1,49 @@
-//! Application lifecycle: startup (actions once), activate (window),
-//! open (URLs/files), shutdown (stop downloads, persist queue).
+//! Application lifecycle: startup, URI handoff, shutdown.
 
 use crate::download::DownloadManager;
 use crate::settings::AppSettings;
-use crate::window;
-use crate::window_rows::ngettext_count;
-use crate::{APP_ID, preferences};
-use adw::prelude::*;
 use gettextrs::gettext;
-use gtk4::gio;
-use gtk4::glib;
-use gtk4::prelude::*;
-use libadwaita as adw;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-struct State {
-    manager: Rc<DownloadManager>,
-    settings: AppSettings,
-    toasts: Rc<adw::ToastOverlay>,
-    window: adw::ApplicationWindow,
-    search_toggle: gtk4::ToggleButton,
-    add_card: crate::inline_add::AddCard,
+/// Shared application state for the Kirigami controllers.
+pub(crate) struct AppState {
+    pub manager: Rc<DownloadManager>,
+    pub settings: AppSettings,
+    pub shutdown_requested: Cell<bool>,
+    pub pending_open: RefCell<Vec<String>>,
+    pub pending_add_url: RefCell<Option<PendingAdd>>,
+    pub pending_confirm: RefCell<Option<PendingConfirm>>,
+    pub toast: RefCell<Option<String>>,
+    pub restore_error: Cell<bool>,
+}
+
+#[derive(Clone)]
+pub(crate) struct PendingAdd {
+    pub url: String,
+    pub referer: Option<String>,
+}
+
+pub(crate) struct PendingConfirm {
+    pub url: String,
+    pub expires_at: Option<std::time::Instant>,
+    pub decision: Option<tokio::sync::oneshot::Sender<crate::extension_server::HandoffOutcome>>,
+    pub extras: HandoffExtras,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<Rc<AppState>>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn with_state<R>(f: impl FnOnce(&AppState) -> R) -> Option<R> {
+    STATE.with(|slot| slot.borrow().as_ref().map(|state| f(state)))
+}
+
+pub(crate) fn with_state_rc<R>(f: impl FnOnce(Rc<AppState>) -> R) -> Option<R> {
+    STATE.with(|slot| slot.borrow().as_ref().cloned().map(f))
 }
 
 /// Convert Cargo/SemVer prerelease separators to AppStream's release-version syntax.
-/// AppStream requires '~' for prereleases so they sort before the corresponding stable version.
 fn appstream_release_version(version: &str) -> String {
     version
         .replace("-beta.", "~beta.")
@@ -37,7 +55,7 @@ fn appstream_release_version(version: &str) -> String {
 ///
 /// The extension sends `katch://<scheme>/<url-without-scheme>` (the `http://`
 /// or `https://` prefix is carried as the first path segment because the
-/// custom scheme replaces it); the desktop entry registers Grab as the
+/// custom scheme replaces it); the desktop entry registers Katch as the
 /// `x-scheme-handler/katch` handler. Older extension versions sent
 /// `katch://<url-without-scheme>` with no scheme marker — those default to
 /// https, the previous behavior. Anything that is not a `katch:` URI is
@@ -61,34 +79,16 @@ fn normalize_katch_uri(raw: &str) -> String {
     format!("{scheme}://{rest}")
 }
 
-/// True when an opened URI should land on the New Download card (pre-filled)
-/// instead of enqueueing directly: any http(s) URL that isn't obviously a
-/// direct file. The card probes it with yt-dlp exactly like a pasted URL, so
-/// extractor-supported pages work with no per-site list; direct files skip
-/// the probe delay. Stream manifests aren't direct files, so they land here
-/// too (enqueueing would save the manifest XML as a file).
 fn handoff_goes_to_card(uri: &url::Url) -> bool {
-    // Manifests are called out explicitly: they must keep routing to the card
-    // even if their extensions ever land in the direct-file list.
     crate::video::is_http_url(uri.as_str())
         && (!crate::video::is_direct_file_url(uri.as_str())
             || crate::video::is_stream_manifest_url(uri.as_str()))
 }
 
-/// True for handoffs that would enqueue on their own: plain files. The card
-/// is its own confirmation (its Add button) — handoffs landing there skip
-/// the dialog.
 fn grab_handoff_needs_confirm(uri: &url::Url) -> bool {
     !handoff_goes_to_card(uri)
 }
 
-/// Whether an outside handoff shows the "Add this download?" dialog.
-///
-/// `grab:` links use the auto-add preference (and always confirm private
-/// targets). Extension handoffs additionally confirm when the caller could
-/// not prove it is the paired extension: unpaired and legacy clients have no
-/// authenticated identity, so auto-add must not silently queue their direct
-/// files. Card URLs still rely on the card's Add button in that case.
 fn handoff_should_confirm(
     via_katch: bool,
     extension_authenticated: Option<bool>,
@@ -106,27 +106,19 @@ fn handoff_should_confirm(
     private || untrusted_extension || (grab_handoff_needs_confirm(uri) && !auto_add)
 }
 
-/// Optional metadata that accompanies a browser or desktop handoff.
 #[derive(Clone, Default)]
 struct HandoffExtras {
     referer: Option<String>,
     captions: Vec<crate::extension_server::Caption>,
 }
 
-/// What `route_open_uri` did with a URI.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Routed {
-    /// Enqueued, or an async intake was started.
     Queued,
-    /// Only the inline card was opened; nothing is downloading yet.
     OpenedCard,
-    /// Rejected; the user already saw a toast.
     Failed,
 }
 
-/// Enqueue a URI that the handoff classifier has identified as a direct file.
-/// Separated from the GTK/toast routing so auto-add's queueing path
-/// can be exercised without networking or opening a confirmation dialog.
 async fn enqueue_direct_handoff(
     manager: &Rc<DownloadManager>,
     uri: &url::Url,
@@ -141,203 +133,15 @@ async fn enqueue_direct_handoff(
         })
 }
 
-/// Route one opened URI: video card pre-fill, or plain enqueue. Extracted
-/// from `connect_open` so the extension-handoff confirm dialog can run it
-/// after the user approves.
-async fn route_open_uri(
-    manager: Rc<DownloadManager>,
-    toasts: Rc<adw::ToastOverlay>,
-    add_card: crate::inline_add::AddCard,
-    _settings: AppSettings,
-    uri: url::Url,
-    handoff: HandoffExtras,
-    public_host_lease: Option<std::sync::Arc<crate::download_net::PublicResolutionLease>>,
-) -> Routed {
-    // Anything over http(s) that isn't obviously a direct file takes the
-    // inline card path (pre-filled): the card probes it with yt-dlp exactly
-    // like a pasted URL. Plain enqueue would save a raw page — or a manifest
-    // — as a file.
-    if handoff_goes_to_card(&uri) {
-        add_card.open_with_captions(
-            Some(uri.as_str().to_string()),
-            handoff.referer,
-            handoff.captions,
-        );
-        if let Some(lease) = public_host_lease {
-            add_card.retain_public_resolution_lease(lease);
-        }
-        return Routed::OpenedCard;
-    }
-    match enqueue_direct_handoff(&manager, &uri, handoff.referer.as_deref()).await {
-        Ok(()) => Routed::Queued,
-        Err(e) => {
-            toasts.add_toast(crate::ui_util::plain_toast(&e));
-            Routed::Failed
-        }
-    }
-}
-
-/// Single policy gate for an http(s) URI that arrived from outside the
-/// window: browser-extension POSTs and `grab:` links (`via_katch`) come from
-/// pages the user does not control; system-handler opens do not.
-///
-/// - Handoffs that would enqueue on their own show the confirm dialog first,
-///   unless the auto-add toggle opted out of that protection. Unpaired and
-///   legacy extension callers always confirm direct files; auto-add cannot
-///   turn an unauthenticated request into a silent download.
-/// - A handoff that skips the dialog has no explicit user approval behind it,
-///   so its host must resolve to public addresses only: a name pointing at
-///   127.0.0.1 or the LAN is refused at connect time. A handoff the user
-///   confirmed is explicit consent to that URL (including its redirects), so
-///   it is not forced through the public-only resolver.
-///
-/// `decision` is set for extension handoffs that asked to be told the outcome
-/// (`/add?confirm=1`): it is answered `true` once Grab has taken the URL over
-/// and `false` when the user declines, so the extension cancels the browser's
-/// own download only after Grab really has it. Dropping it unanswered counts
-/// as declined. `expires_at` is the server's confirmation deadline, used to
-/// close the dialog before the waiting request expires.
-fn dispatch_handoff(
-    s: &State,
-    uri: url::Url,
-    via_katch: bool,
-    extension_authenticated: Option<bool>,
-    decision: Option<tokio::sync::oneshot::Sender<crate::extension_server::HandoffOutcome>>,
-    expires_at: Option<std::time::Instant>,
-    handoff: HandoffExtras,
-) {
-    let (manager, toasts, add_card, settings) = (
-        s.manager.clone(),
-        s.toasts.clone(),
-        s.add_card.clone(),
-        s.settings.clone(),
-    );
-    let requires_confirmation = handoff_should_confirm(
-        via_katch,
-        extension_authenticated,
-        &uri,
-        settings.auto_add_downloads(),
-    );
-    // Only a browser handoff that skips confirmation is untrusted. Confirmed
-    // handoffs and user-entered URLs retain the normal proxy/resolver behavior.
-    let mut public_host_lease = None;
-    if via_katch
-        && !requires_confirmation
-        && let Some(host) = uri.host_str()
-        && !crate::download_net::is_local_or_private_host(host)
-    {
-        // Upstream proxies resolve targets themselves, bypassing Grab's DNS
-        // filter for both extractor and direct-file requests. Refuse every
-        // unconfirmed handoff while such a proxy is configured.
-        if let Err(e) = crate::subprocess_proxy::validate_proxy_compatibility() {
-            toasts.add_toast(crate::ui_util::plain_toast(&e));
-            answer_handoff(decision, crate::extension_server::HandoffOutcome::Failed);
-            return;
-        }
-        let Some(lease) = crate::download_net::acquire_public_resolution(host) else {
-            toasts.add_toast(crate::ui_util::plain_toast(&gettext(
-                "This browser handoff cannot be accepted safely: the safe-host limit was reached.",
-            )));
-            answer_handoff(decision, crate::extension_server::HandoffOutcome::Failed);
-            return;
-        };
-        public_host_lease = Some(lease);
-    }
-    if !requires_confirmation {
-        // Route async (enqueue or card open needs to complete before ack).
-        // The lease is transferred to an open card or held until enqueue has
-        // acquired the queue-row reference.
-        glib::spawn_future_local(async move {
-            let routed = route_open_uri(
-                manager,
-                toasts,
-                add_card,
-                settings,
-                uri,
-                handoff,
-                public_host_lease,
-            )
-            .await;
-            answer_handoff(decision, routed.into());
-        });
-        return;
-    }
-    // Validate before the dialog: the user should approve the canonical URL,
-    // not a raw string that enqueue would reject (overlong, userinfo, etc.).
-    let canonical = match crate::download_intake::normalize_url(uri.as_str()) {
-        Ok(u) => u,
-        Err(e) => {
-            toasts.add_toast(crate::ui_util::plain_toast(&e));
-            answer_handoff(decision, crate::extension_server::HandoffOutcome::Failed);
-            return;
-        }
-    };
-    let shown: url::Url = canonical.parse().unwrap_or_else(|_| uri.clone());
-    // Enqueue the URL the dialog displays, not the raw one.
-    let approved = shown.clone();
-    // The dialog callbacks are `Fn`, so the one-shot sender sits in a shared
-    // slot that the first answer empties. Closing the dialog some other way
-    // drops the slot, and with it the sender: the extension sees a decline.
-    let decision = std::rc::Rc::new(RefCell::new(decision));
-    let on_cancel_decision = std::rc::Rc::clone(&decision);
-    confirm_download(
-        &s.window,
-        &shown,
-        expires_at,
-        move || {
-            // A timeout may have closed the request just before this click.
-            // Do not enqueue when nobody is waiting for the outcome: the
-            // extension already fell back to its own download.
-            let expired = handoff_approval_expired(expires_at);
-            let sender_closed = decision
-                .borrow()
-                .as_ref()
-                .is_some_and(|sender| sender.is_closed());
-            if expired || sender_closed {
-                toasts.add_toast(crate::ui_util::plain_toast(&gettext(
-                    "This browser handoff expired before it was approved.",
-                )));
-                let _ = decision.borrow_mut().take();
-                return;
-            }
-            // Route first, then answer: the extension deletes the browser
-            // copy only if Grab really queued it.
-            let manager_c = manager.clone();
-            let toasts_c = toasts.clone();
-            let add_card_c = add_card.clone();
-            let settings_c = settings.clone();
-            let approved_c = approved.clone();
-            let handoff_c = handoff.clone();
-            let decision_c = decision.clone();
-            glib::spawn_future_local(async move {
-                let routed = route_open_uri(
-                    manager_c, toasts_c, add_card_c, settings_c, approved_c, handoff_c, None,
-                )
-                .await;
-                answer_handoff(decision_c.borrow_mut().take(), routed.into());
-            });
-        },
-        move || {
-            answer_handoff(
-                on_cancel_decision.borrow_mut().take(),
-                crate::extension_server::HandoffOutcome::Declined,
-            )
-        },
-    );
-}
-
-/// Tell a waiting extension request the handoff outcome.
 fn answer_handoff(
     decision: Option<tokio::sync::oneshot::Sender<crate::extension_server::HandoffOutcome>>,
     outcome: crate::extension_server::HandoffOutcome,
 ) {
     if let Some(tx) = decision {
-        // The request may have timed out already; nobody is left to tell.
         let _ = tx.send(outcome);
     }
 }
 
-/// Map the internal routing result to the handoff outcome.
 impl From<Routed> for crate::extension_server::HandoffOutcome {
     fn from(routed: Routed) -> Self {
         match routed {
@@ -348,80 +152,119 @@ impl From<Routed> for crate::extension_server::HandoffOutcome {
     }
 }
 
-/// Process files opened through GApplication after startup has installed
-/// the state and the queue manager has restored its saved rows.
-fn handle_open_files(s: Rc<State>, files: Vec<gio::File>) {
-    glib::spawn_future_local(async move {
-        s.manager.wait_for_restore().await;
-        if s.manager.is_shutting_down() {
-            return;
-        }
-        if s.manager.restore_failed() {
-            s.toasts.add_toast(crate::ui_util::plain_toast(&gettext(
-                "Could not process opened files because the saved queue could not be restored.",
-            )));
-            return;
-        }
-        for f in files {
-            // grab: links arrive here from the browser extension; restore
-            // the original URL so the normal routing below applies.
-            let via_katch = f
-                .uri()
-                .parse::<url::Url>()
-                .is_ok_and(|u| u.scheme() == "katch");
-            let uri_text = normalize_katch_uri(&f.uri());
-            if let Ok(uri) = uri_text.parse::<url::Url>()
-                && matches!(uri.scheme(), "http" | "https")
-            {
-                dispatch_handoff(
-                    &s,
-                    uri,
-                    via_katch,
-                    None,
-                    None,
-                    None,
-                    HandoffExtras::default(),
-                );
-                continue;
-            }
-            if let Ok(uri) = uri_text.parse::<url::Url>()
-                && uri.scheme() == "magnet"
-            {
-                s.toasts.add_toast(crate::ui_util::plain_toast(
-                    &gettext("Unsupported scheme: {s} (use http/https)").replace("{s}", "magnet"),
-                ));
-                continue;
-            }
-            if f.path().is_some() {
-                s.toasts.add_toast(crate::ui_util::plain_toast(&gettext(
-                    "This file cannot be opened",
-                )));
-            }
-        }
-        s.window.present();
-    });
-}
-
-/// Route startup-open requests once the application state exists; retain them otherwise.
-/// Keeping this decision in one place makes early D-Bus/URI delivery testable.
 fn dispatch_open_files_or_defer(
-    state: Option<Rc<State>>,
-    pending: &RefCell<Vec<gio::File>>,
-    files: Vec<gio::File>,
+    state: Option<Rc<AppState>>,
+    pending: &RefCell<Vec<String>>,
+    files: Vec<String>,
 ) {
     if let Some(state) = state {
-        handle_open_files(state, files);
+        handle_open_uris(&state, files);
     } else {
         pending.borrow_mut().extend(files);
     }
 }
 
-fn take_pending_open_files(pending: &RefCell<Vec<gio::File>>) -> Vec<gio::File> {
+fn take_pending_open_files(pending: &RefCell<Vec<String>>) -> Vec<String> {
     std::mem::take(&mut *pending.borrow_mut())
 }
 
+fn handle_open_uris(state: &AppState, uris: Vec<String>) {
+    for raw in uris {
+        let normalized = normalize_katch_uri(&raw);
+        let Ok(uri) = normalized.parse::<url::Url>() else {
+            continue;
+        };
+        dispatch_handoff(
+            state,
+            uri,
+            raw.starts_with("katch:"),
+            None,
+            None,
+            None,
+            HandoffExtras::default(),
+        );
+    }
+}
+
+fn handoff_approval_expired(expires_at: Option<std::time::Instant>) -> bool {
+    expires_at.is_some_and(|deadline| std::time::Instant::now() >= deadline)
+}
+
+fn dispatch_handoff(
+    s: &AppState,
+    uri: url::Url,
+    via_katch: bool,
+    extension_authenticated: Option<bool>,
+    decision: Option<tokio::sync::oneshot::Sender<crate::extension_server::HandoffOutcome>>,
+    expires_at: Option<std::time::Instant>,
+    extras: HandoffExtras,
+) {
+    let requires_confirmation = handoff_should_confirm(
+        via_katch,
+        extension_authenticated,
+        &uri,
+        s.settings.auto_add_downloads(),
+    );
+    if via_katch
+        && !requires_confirmation
+        && let Some(host) = uri.host_str()
+        && !crate::download_net::is_local_or_private_host(host)
+    {
+        if let Err(e) = crate::subprocess_proxy::validate_proxy_compatibility() {
+            s.toast.replace(Some(e));
+            answer_handoff(decision, crate::extension_server::HandoffOutcome::Failed);
+            return;
+        }
+        if crate::download_net::acquire_public_resolution(host).is_none() {
+            s.toast.replace(Some(gettext(
+                "This browser handoff cannot be accepted safely: the safe-host limit was reached.",
+            )));
+            answer_handoff(decision, crate::extension_server::HandoffOutcome::Failed);
+            return;
+        }
+    }
+    if !requires_confirmation {
+        let manager = s.manager.clone();
+        if handoff_goes_to_card(&uri) {
+            s.pending_add_url.replace(Some(PendingAdd {
+                url: uri.to_string(),
+                referer: extras.referer,
+            }));
+            answer_handoff(decision, Routed::OpenedCard.into());
+            return;
+        }
+        crate::ui_exec::spawn_local(async move {
+            let routed = match enqueue_direct_handoff(&manager, &uri, extras.referer.as_deref()).await
+            {
+                Ok(()) => Routed::Queued,
+                Err(e) => {
+                    with_state(|s| {
+                        s.toast.replace(Some(e));
+                    });
+                    Routed::Failed
+                }
+            };
+            answer_handoff(decision, routed.into());
+        });
+        return;
+    }
+    let canonical = match crate::download_intake::normalize_url(uri.as_str()) {
+        Ok(u) => u,
+        Err(e) => {
+            s.toast.replace(Some(e));
+            answer_handoff(decision, crate::extension_server::HandoffOutcome::Failed);
+            return;
+        }
+    };
+    s.pending_confirm.replace(Some(PendingConfirm {
+        url: canonical,
+        expires_at,
+        decision,
+        extras,
+    }));
+}
+
 /// Atomically claim the one permitted orderly-shutdown attempt.
-/// Ordinary close and explicit Quit share this gate to avoid racing persistence.
 pub(crate) fn begin_shutdown_once(
     manager: &DownloadManager,
     shutdown_requested: &std::cell::Cell<bool>,
@@ -429,623 +272,195 @@ pub(crate) fn begin_shutdown_once(
     !shutdown_requested.replace(true) && manager.begin_async_shutdown()
 }
 
-pub fn setup(app: &adw::Application) {
-    let state: Rc<RefCell<Option<Rc<State>>>> = Rc::new(RefCell::new(None));
-    // GApplication can deliver open requests before startup has installed State.
-    // Retain them and dispatch once the main window and queue manager exist.
-    let pending_open_files: Rc<RefCell<Vec<gio::File>>> = Rc::new(RefCell::new(Vec::new()));
-    // Set synchronously before scheduling shutdown work so close and explicit
-    // Quit cannot race each other before shutdown_async is first polled.
-    let shutdown_requested = Rc::new(std::cell::Cell::new(false));
+pub(crate) fn confirm_pending_handoff() {
+    let Some(pending) = with_state(|s| s.pending_confirm.replace(None)).flatten() else {
+        return;
+    };
+    if handoff_approval_expired(pending.expires_at) {
+        answer_handoff(
+            pending.decision,
+            crate::extension_server::HandoffOutcome::Declined,
+        );
+        return;
+    }
+    let Ok(uri) = pending.url.parse::<url::Url>() else {
+        answer_handoff(
+            pending.decision,
+            crate::extension_server::HandoffOutcome::Failed,
+        );
+        return;
+    };
+    with_state(|s| {
+        dispatch_handoff(
+            s,
+            uri,
+            true,
+            Some(true),
+            pending.decision,
+            None,
+            pending.extras,
+        );
+    });
+}
+
+pub(crate) fn decline_pending_handoff() {
+    let Some(pending) = with_state(|s| s.pending_confirm.replace(None)).flatten() else {
+        return;
+    };
+    answer_handoff(
+        pending.decision,
+        crate::extension_server::HandoffOutcome::Declined,
+    );
+}
+
+/// Start the manager, restore the queue, and listen for extension handoffs.
+pub(crate) fn start() -> Rc<AppState> {
+    if let Some(existing) = STATE.with(|slot| slot.borrow().clone()) {
+        return existing;
+    }
+    let startup_started_at = std::time::SystemTime::now();
+    let cookie_sweep = crate::runtime::tokio_rt().spawn_blocking(move || {
+        crate::cookies::sweep_cookie_staging_before(startup_started_at);
+    });
+    let settings = AppSettings::new();
+    let manager = DownloadManager::new(settings.clone());
+    let publish_sweep_dir = std::path::PathBuf::from(manager.effective_download_dir());
+    let publish_sweep = crate::runtime::tokio_rt().spawn_blocking(move || {
+        crate::manifest_publish::sweep_stale_publish_temporaries(
+            &publish_sweep_dir,
+            startup_started_at,
+        );
+    });
+    manager.restore_queue();
+    manager.start_scheduler();
+
+    let (ext_tx, mut ext_rx) =
+        tokio::sync::mpsc::channel::<crate::extension_server::Handoff>(
+            crate::extension_server::QUEUE_DEPTH,
+        );
+    crate::runtime::tokio_rt().spawn(async move {
+        if let Err(error) = cookie_sweep.await {
+            tracing::warn!(%error, "cookie staging startup sweep task failed");
+        }
+        if let Err(error) = publish_sweep.await {
+            tracing::warn!(%error, "manifest publication startup sweep task failed");
+        }
+        crate::extension_server::serve(ext_tx).await;
+    });
+
+    let state = Rc::new(AppState {
+        manager: manager.clone(),
+        settings,
+        shutdown_requested: Cell::new(false),
+        pending_open: RefCell::new(Vec::new()),
+        pending_add_url: RefCell::new(None),
+        pending_confirm: RefCell::new(None),
+        toast: RefCell::new(None),
+        restore_error: Cell::new(false),
+    });
+    STATE.with(|slot| slot.replace(Some(Rc::clone(&state))));
 
     {
-        let st = Rc::clone(&state);
-        let pending_open_files = Rc::clone(&pending_open_files);
-        let shutdown_requested = Rc::clone(&shutdown_requested);
-        app.connect_startup(move |app| {
-            // Browser extension integration via HTTP (see extension_server):
-            // the server forwards URLs here, and we enqueue them like
-            // pasted links.
-            // Sweep crash leftovers before the extension listener can accept a
-            // cold-start handoff. Queue restoration runs asynchronously after
-            // the listener starts; sweeping there could delete a fresh cookie
-            // jar staged by the request that woke this process.
-            let startup_started_at = std::time::SystemTime::now();
-            let cookie_sweep = crate::runtime::tokio_rt().spawn_blocking(move || {
-                crate::cookies::sweep_cookie_staging_before(startup_started_at);
-            });
-
-            let settings = AppSettings::new();
-            let manager = DownloadManager::new(settings.clone());
-            let publish_sweep_dir = std::path::PathBuf::from(manager.effective_download_dir());
-            let publish_sweep = crate::runtime::tokio_rt().spawn_blocking(move || {
-                crate::manifest_publish::sweep_stale_publish_temporaries(
-                    &publish_sweep_dir,
-                    startup_started_at,
-                );
-            });
-            manager.restore_queue();
-            manager.start_scheduler();
-
-            // Bind the loopback endpoint as soon as the queue manager exists.
-            // The extension's cold-start wake polls /hello before retrying its
-            // cookie-bearing POST; starting the listener before building the
-            // full GTK window removes that UI construction from the wake path.
-            // The bounded channel buffers a POST until the GLib bridge below
-            // has installed the application state and begins receiving it.
-            let (ext_tx, mut ext_rx) = tokio::sync::mpsc::channel::<
-                crate::extension_server::Handoff,
-            >(crate::extension_server::QUEUE_DEPTH);
-            // Keep filesystem cleanup off the GTK thread, but do not expose
-            // /hello until it has finished: a handoff jar staged after the
-            // listener starts must never be mistaken for startup debris.
-            crate::runtime::tokio_rt().spawn(async move {
-                if let Err(error) = cookie_sweep.await {
-                    tracing::warn!(%error, "cookie staging startup sweep task failed");
-                }
-                if let Err(error) = publish_sweep.await {
-                    tracing::warn!(%error, "manifest publication startup sweep task failed");
-                }
-                crate::extension_server::serve(ext_tx).await;
-            });
-
-            let toasts = Rc::new(adw::ToastOverlay::new());
-            register_actions(app, &st, &shutdown_requested);
-            let win = window::build_window(app, manager.clone(), settings.clone(), toasts.clone());
-            win.2.widget().set_sensitive(false);
-            st.borrow_mut().replace(Rc::new(State {
-                manager: manager.clone(),
-                settings,
-                toasts: toasts.clone(),
-                window: win.0.clone(),
-                search_toggle: win.1,
-                add_card: win.2.clone(),
-            }));
-            {
-                let manager = manager.clone();
-                let card = win.2.clone();
-                let toasts = toasts.clone();
-                glib::spawn_future_local(async move {
-                    manager.wait_for_restore().await;
-                    if manager.restore_failed() {
-                        toasts.add_toast(crate::ui_util::plain_toast(&gettext(
-                            "Could not restore the saved queue. The original queue file was preserved; restart Katch to try again.",
-                        )));
-                    } else if !manager.is_shutting_down() {
-                        card.widget().set_sensitive(true);
-                    }
+        let manager = manager.clone();
+        crate::ui_exec::spawn_local(async move {
+            manager.wait_for_restore().await;
+            if manager.restore_failed() {
+                with_state(|s| {
+                    s.restore_error.set(true);
+                    s.toast.replace(Some(gettext(
+                        "Could not restore the saved queue. The original queue file was preserved; restart Katch to try again.",
+                    )));
                 });
             }
-            let pending = take_pending_open_files(&pending_open_files);
-            if !pending.is_empty()
-                && let Some(s) = st.borrow().as_ref().cloned()
-            {
-                handle_open_files(s, pending);
+        });
+    }
+
+    crate::ui_exec::spawn_local(async move {
+        while let Some(handoff) = ext_rx.recv().await {
+            let (url_text, decision, authenticated, expires_at, extras) = (
+                handoff.url,
+                handoff.decision,
+                handoff.authenticated,
+                handoff.expires_at,
+                HandoffExtras {
+                    referer: handoff.referer,
+                    captions: handoff.captions,
+                },
+            );
+            let Some(s) = with_state_rc(|s| s) else {
+                continue;
+            };
+            s.manager.wait_for_restore().await;
+            if s.manager.is_shutting_down() {
+                answer_handoff(decision, crate::extension_server::HandoffOutcome::Failed);
+                continue;
             }
-
-            // The normal close path must not block GTK while joining tasks or
-            // flushing queue state. Stop the first close, wait asynchronously,
-            // then replay the close once shutdown is complete.
-            let manager_weak = Rc::downgrade(&manager);
-            let closing = Rc::new(std::cell::Cell::new(false));
-            let close_ready = Rc::new(std::cell::Cell::new(false));
-            win.0.connect_close_request({
-                let closing = closing.clone();
-                let close_ready = close_ready.clone();
-                let shutdown_requested = shutdown_requested.clone();
-                move |window| {
-                    if close_ready.get() {
-                        return glib::Propagation::Proceed;
-                    }
-                    if closing.replace(true) {
-                        return glib::Propagation::Stop;
-                    }
-                    let Some(manager) = manager_weak.upgrade() else {
-                        return glib::Propagation::Proceed;
-                    };
-                    if !begin_shutdown_once(&manager, shutdown_requested.as_ref()) {
-                        return glib::Propagation::Stop;
-                    }
-                    // Hide immediately so orderly background cleanup does not
-                    // leave a disabled window on screen while shutdown drains.
-                    window.set_sensitive(false);
-                    window.set_visible(false);
-                    let window = window.clone();
-                    let closing_done = closing.clone();
-                    let ready = close_ready.clone();
-                    glib::MainContext::default().spawn_local(async move {
-                        manager.finish_async_shutdown().await;
-                        crate::extension_server::purge_handoff_cookies_async().await;
-                        ready.set(true);
-                        closing_done.set(false);
-                        window.close();
-                    });
-                    glib::Propagation::Stop
-                }
-            });
-
-            // Extension HTTP server -> download queue bridge. The listener
-            // is already active; this receiver connects it to the application
-            // once the GTK state and window are ready.
-            let bridge_state = st.clone();
-            glib::spawn_future_local(async move {
-                while let Some(handoff) = ext_rx.recv().await {
-                    // Early `continue`s below drop `decision`: a decline.
-                    let (url_text, decision, authenticated, expires_at, extras) = (
-                        handoff.url,
-                        handoff.decision,
-                        handoff.authenticated,
-                        handoff.expires_at,
-                        HandoffExtras {
-                            referer: handoff.referer,
-                            captions: handoff.captions,
-                        },
-                    );
-                    let s = match bridge_state.borrow().as_ref().cloned() {
-                        Some(s) => s,
-                        None => continue,
-                    };
-                    s.manager.wait_for_restore().await;
-                    if s.manager.is_shutting_down() {
-                        answer_handoff(decision, crate::extension_server::HandoffOutcome::Failed);
-                        continue;
-                    }
-                    if s.manager.restore_failed() {
-                        s.toasts.add_toast(crate::ui_util::plain_toast(&gettext(
-                            "Browser links cannot be queued because the saved queue could not be restored.",
-                        )));
-                        answer_handoff(decision, crate::extension_server::HandoffOutcome::Failed);
-                        continue;
-                    }
-                    // The extension sends the real URL (it unwraps katch:// in JS).
-                    // The text is not echoed: it is attacker-controllable.
-                    let Ok(uri) = url_text.parse::<url::Url>() else {
-                        s.toasts.add_toast(crate::ui_util::plain_toast(&gettext(
-                            "Couldn't read the link sent by the browser extension",
-                        )));
-                        continue;
-                    };
-                    if !matches!(uri.scheme(), "http" | "https") {
-                        continue;
-                    }
-                    dispatch_handoff(
-                        &s,
-                        uri,
-                        true,
-                        Some(authenticated),
-                        decision,
-                        expires_at,
-                        extras,
-                    );
-                }
-            });
-
-            app.set_accels_for_action("app.add-download", &["<Control>n"]);
-            app.set_accels_for_action("app.search", &["<Control>f"]);
-            app.set_accels_for_action("app.close-window", &["<Control>w"]);
-            app.set_accels_for_action("app.quit", &["<Control>q"]);
-            app.set_accels_for_action("app.preferences", &["<Control>comma"]);
-            app.set_accels_for_action("app.shortcuts", &["<Control>question"]);
-        });
-    }
-
-    {
-        let st = Rc::clone(&state);
-        app.connect_activate(move |app| {
-            app.withdraw_notification(window::BACKGROUND_NOTIF_ID);
-            if let Some(s) = st.borrow().as_ref() {
-                s.window.present();
+            if s.manager.restore_failed() {
+                s.toast.replace(Some(gettext(
+                    "Browser links cannot be queued because the saved queue could not be restored.",
+                )));
+                answer_handoff(decision, crate::extension_server::HandoffOutcome::Failed);
+                continue;
             }
-        });
-    }
-
-    {
-        let st = Rc::clone(&state);
-        let pending = Rc::clone(&pending_open_files);
-        app.connect_open(move |_, files, _| {
-            let state_now = st.borrow().as_ref().cloned();
-            dispatch_open_files_or_defer(state_now, &pending, files.to_vec());
-        });
-    }
-
-    {
-        let st = Rc::clone(&state);
-        app.connect_shutdown(move |_| {
-            if let Some(s) = st.borrow().as_ref() {
-                s.manager.shutdown();
+            let Ok(uri) = url_text.parse::<url::Url>() else {
+                s.toast.replace(Some(gettext(
+                    "Couldn't read the link sent by the browser extension",
+                )));
+                continue;
+            };
+            if !matches!(uri.scheme(), "http" | "https") {
+                continue;
             }
-            // Fallback for shutdown paths that did not complete the orderly
-            // async cleanup before GApplication emitted its shutdown signal.
-            crate::extension_server::purge_handoff_cookies();
-        });
-    }
-}
-
-/// Destructive confirm dialog: Cancel/confirm responses, destructive styling,
-/// Cancel as default and close. The body runs only on explicit confirmation,
-/// since dialogs sit open while the queue may change.
-fn destructive_confirm(
-    parent: &impl gtk4::glib::object::IsA<gtk4::Widget>,
-    heading: &str,
-    body: &str,
-    confirm_label: &str,
-    on_confirm: impl Fn() + 'static,
-) {
-    let dialog = adw::AlertDialog::builder()
-        .heading(heading)
-        .body(body)
-        .build();
-    dialog.add_response("cancel", &gettext("Cancel"));
-    dialog.add_response("confirm", confirm_label);
-    dialog.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
-    dialog.set_default_response(Some("cancel"));
-    dialog.set_close_response("cancel");
-    dialog.connect_response(None, move |_, response| {
-        if response == "confirm" {
-            on_confirm();
+            dispatch_handoff(
+                &s,
+                uri,
+                true,
+                Some(authenticated),
+                decision,
+                expires_at,
+                extras,
+            );
         }
     });
-    dialog.present(Some(parent));
-}
 
-/// Confirm dialog for browser-extension handoffs. Any web page can fire
-/// `grab:` links, so handoffs that would enqueue on their own (plain files)
-/// only proceed after an explicit OK — the body shows the URL so the user
-/// sees what they are approving. Video pages and stream manifests skip this:
-/// the New Download card's Add button is already the confirmation.
-/// Whether a browser handoff's confirmation deadline has passed. Kept pure so
-/// the click-time guard is testable without a GTK dialog.
-fn handoff_approval_expired(expires_at: Option<std::time::Instant>) -> bool {
-    expires_at.is_some_and(|deadline| std::time::Instant::now() >= deadline)
-}
-
-fn confirm_download(
-    parent: &impl gtk4::glib::object::IsA<gtk4::Widget>,
-    uri: &url::Url,
-    expires_at: Option<std::time::Instant>,
-    on_confirm: impl Fn() + 'static,
-    on_cancel: impl Fn() + 'static,
-) {
-    let dialog = adw::AlertDialog::builder()
-        .heading(gettext("Add this download?"))
-        .body(uri.as_str())
-        .build();
-    dialog.add_response("cancel", &gettext("Cancel"));
-    dialog.add_response("download", &gettext("Download"));
-    dialog.set_response_appearance("download", adw::ResponseAppearance::Suggested);
-    dialog.set_default_response(Some("cancel"));
-    dialog.set_close_response("cancel");
-    let resolved = Rc::new(std::cell::Cell::new(false));
-    let timer = Rc::new(RefCell::new(None::<glib::SourceId>));
-    let on_confirm = Rc::new(on_confirm);
-    let on_cancel = Rc::new(on_cancel);
-    if let Some(deadline) = expires_at {
-        let dialog_for_timeout = dialog.clone();
-        let resolved_for_timeout = Rc::clone(&resolved);
-        let cancel_for_timeout = Rc::clone(&on_cancel);
-        let timer_for_timeout = Rc::clone(&timer);
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        let source = glib::timeout_add_local_once(remaining, move || {
-            timer_for_timeout.borrow_mut().take();
-            if resolved_for_timeout.replace(true) {
-                return;
-            }
-            // close() may itself emit the close response; the resolved flag
-            // makes the cancellation callback run exactly once.
-            dialog_for_timeout.close();
-            cancel_for_timeout();
-        });
-        *timer.borrow_mut() = Some(source);
+    let pending = take_pending_open_files(&state.pending_open);
+    if !pending.is_empty() {
+        handle_open_uris(&state, pending);
     }
-    let resolved_for_response = Rc::clone(&resolved);
-    let timer_for_response = Rc::clone(&timer);
-    let confirm_for_response = Rc::clone(&on_confirm);
-    let cancel_for_response = Rc::clone(&on_cancel);
-    dialog.connect_response(None, move |_, response| {
-        if resolved_for_response.replace(true) {
-            return;
-        }
-        if let Some(source) = timer_for_response.borrow_mut().take() {
-            source.remove();
-        }
-        if response == "download" {
-            confirm_for_response();
-        } else {
-            cancel_for_response();
+    state
+}
+
+pub(crate) fn open_arguments(args: impl IntoIterator<Item = String>) {
+    let uris: Vec<String> = args
+        .into_iter()
+        .filter(|arg| {
+            arg.contains("://") || std::path::Path::new(arg).exists()
+        })
+        .collect();
+    if uris.is_empty() {
+        return;
+    }
+    match with_state_rc(|s| s) {
+        Some(state) => handle_open_uris(&state, uris),
+        None => STATE.with(|slot| {
+            if let Some(state) = slot.borrow().as_ref() {
+                state.pending_open.borrow_mut().extend(uris);
+            }
+        }),
+    }
+}
+
+pub(crate) fn request_quit() {
+    with_state(|s| {
+        if begin_shutdown_once(&s.manager, &s.shutdown_requested) {
+            let manager = s.manager.clone();
+            crate::ui_exec::spawn_local(async move {
+                manager.finish_async_shutdown().await;
+                crate::extension_server::purge_handoff_cookies_async().await;
+                std::process::exit(0);
+            });
         }
     });
-    dialog.present(Some(parent));
-}
-
-fn register_actions(
-    app: &adw::Application,
-    st: &Rc<RefCell<Option<Rc<State>>>>,
-    shutdown_requested: &Rc<std::cell::Cell<bool>>,
-) {
-    let entries = [
-        {
-            let st = Rc::clone(st);
-            gio::ActionEntry::builder("add-download")
-                .activate(move |_, _, _| {
-                    // Defer past the menu popover's close so the card's
-                    // slide-down doesn't collide with it and looks janky.
-                    let st = Rc::clone(&st);
-                    glib::timeout_add_local_once(
-                        std::time::Duration::from_millis(120),
-                        move || {
-                            if let Some(s) = st.borrow().as_ref() {
-                                s.add_card.toggle();
-                            }
-                        },
-                    );
-                })
-                .build()
-        },
-        {
-            let st = Rc::clone(st);
-            gio::ActionEntry::builder("search")
-                .activate(move |_, _, _| {
-                    if let Some(s) = st.borrow().as_ref() {
-                        s.search_toggle.set_active(!s.search_toggle.is_active());
-                    }
-                })
-                .build()
-        },
-        {
-            let st = Rc::clone(st);
-            gio::ActionEntry::builder("close-window")
-                .activate(move |_, _, _| {
-                    if let Some(s) = st.borrow().as_ref() {
-                        // Match the titlebar close button: active transfers
-                        // keep running in the background; otherwise the app quits.
-                        s.window.close();
-                    }
-                })
-                .build()
-        },
-        {
-            let st = Rc::clone(st);
-            gio::ActionEntry::builder("cancel-all")
-                .activate(move |_, _, _| {
-                    let Some(s) = st.borrow().as_ref().cloned() else {
-                        return;
-                    };
-                    let n = s.manager.active_count();
-                    if n == 0 {
-                        return;
-                    }
-                    let body = ngettext_count(
-                        "This will cancel the active download.",
-                        "This will cancel {n} active downloads.",
-                        n,
-                    );
-                    let manager = s.manager.clone();
-                    let toasts = s.toasts.clone();
-                    destructive_confirm(
-                        &s.window,
-                        &gettext("Cancel All Downloads?"),
-                        &body,
-                        &gettext("Cancel All"),
-                        move || {
-                            // Count at confirm time: the queue may have
-                            // changed while the dialog sat open.
-                            let n = manager.active_count();
-                            manager.cancel_all();
-                            let toast = crate::ui_util::plain_toast(&ngettext_count(
-                                "Cancelled download",
-                                "Cancelled {n} downloads",
-                                n,
-                            ));
-                            toasts.add_toast(toast);
-                        },
-                    );
-                })
-                .build()
-        },
-        {
-            let st = Rc::clone(st);
-            gio::ActionEntry::builder("retry-failed")
-                .activate(move |_, _, _| {
-                    if let Some(s) = st.borrow().as_ref() {
-                        let n = s.manager.retry_failed();
-                        if n > 0 {
-                            s.toasts
-                                .add_toast(crate::ui_util::plain_toast(&ngettext_count(
-                                    "Retrying failed download",
-                                    "Retrying {n} failed downloads",
-                                    n,
-                                )));
-                        }
-                    }
-                })
-                .build()
-        },
-        {
-            let st = Rc::clone(st);
-            gio::ActionEntry::builder("clear-finished")
-                .activate(move |_, _, _| {
-                    let Some(s) = st.borrow().as_ref().cloned() else {
-                        return;
-                    };
-                    let n = s.manager.finished_count();
-                    if n == 0 {
-                        return;
-                    }
-                    // Records only: files stay on disk, so a destructive
-                    // confirm must still spell the scope out.
-                    let body = ngettext_count(
-                        "This will remove the finished download from the list. The file stays on disk.",
-                        "This will remove {n} finished downloads from the list. The files stay on disk.",
-                        n,
-                    );
-                    let manager = s.manager.clone();
-                    let toasts = s.toasts.clone();
-                    destructive_confirm(
-                        &s.window,
-                        &gettext("Clear Finished Downloads?"),
-                        &body,
-                        &gettext("Clear Finished"),
-                        move || {
-                            let snapshots = manager.finished_snapshots();
-                            let n = manager.clear_finished();
-                            if n == 0 {
-                                return;
-                            }
-                            let toast = crate::ui_util::plain_toast(&ngettext_count(
-                                "Cleared finished download",
-                                "Cleared {n} finished downloads",
-                                n,
-                            ));
-                            toast.set_button_label(Some(&gettext("Undo")));
-                            let m2 = manager.clone();
-                            let undo_toasts = toasts.clone();
-                            toast.connect_button_clicked(move |_| {
-                                let manager = Rc::clone(&m2);
-                                let toasts = undo_toasts.clone();
-                                let snapshots = snapshots.clone();
-                                glib::spawn_future_local(async move {
-                                    if let Err(error) = manager.unremove_many_async(snapshots).await {
-                                        toasts.add_toast(crate::ui_util::plain_toast(&error));
-                                    }
-                                });
-                            });
-                            toasts.add_toast(toast);
-                        },
-                    );
-                })
-                .build()
-        },
-        {
-            let st = Rc::clone(st);
-            gio::ActionEntry::builder("open-folder")
-                .activate(move |_, _, _| {
-                    if let Some(s) = st.borrow().as_ref() {
-                        let dir = s.manager.effective_download_dir();
-                        window::launch_path(std::path::Path::new(&dir), &s.toasts, false);
-                    }
-                })
-                .build()
-        },
-        {
-            let st = Rc::clone(st);
-            gio::ActionEntry::builder("preferences")
-                .activate(move |_, _, _| {
-                    if let Some(s) = st.borrow().as_ref().cloned() {
-                        preferences::show(&s.window, &s.settings);
-                    }
-                })
-                .build()
-        },
-        {
-            let st = Rc::clone(st);
-            gio::ActionEntry::builder("about")
-                .activate(move |_, _, _| {
-                    if let Some(s) = st.borrow().as_ref() {
-                        // from_appdata aborts on a missing resource, so only
-                        // use it when the catalog is registered: About must
-                        // never crash the app.
-                        const METAINFO: &str = "/com/dineshdevkota001/katch/metainfo.xml";
-                        let registered =
-                            gio::resources_lookup_data(METAINFO, gio::ResourceLookupFlags::NONE)
-                                .is_ok();
-                        let about = if registered {
-                            // Name/version/notes come from the metainfo
-                            // catalog; icon and license can't, so literal.
-                            // AppStream uses '~' for prereleases, while the compiled
-                            // application version uses Cargo's '-'. Pass the AppStream
-                            // spelling for release-note lookup to avoid a missing-release
-                            // critical, then restore the user-facing package version.
-                            let appstream_version = appstream_release_version(env!("KATCH_VERSION"));
-                            let about =
-                                adw::AboutDialog::from_appdata(METAINFO, Some(&appstream_version));
-                            about.set_version(env!("KATCH_VERSION"));
-                            about.set_application_icon(APP_ID);
-                            about.set_license_type(gtk4::License::Gpl30Only);
-                            about
-                        } else {
-                            let about = adw::AboutDialog::new();
-                            about.set_application_name("Katch");
-                            about
-                        };
-                        about.present(Some(&s.window));
-                    }
-                })
-                .build()
-        },
-        {
-            let st = Rc::clone(st);
-            gio::ActionEntry::builder("shortcuts")
-                .activate(move |_, _, _| {
-                    if let Some(s) = st.borrow().as_ref() {
-                        let dialog = adw::ShortcutsDialog::new();
-                        let section =
-                            adw::ShortcutsSection::new(Some(&gettext("Downloads") as &str));
-                        section.add(adw::ShortcutsItem::new(
-                            &gettext("New Download"),
-                            "<Control>n",
-                        ));
-                        section.add(adw::ShortcutsItem::new(&gettext("Rename"), "F2"));
-                        // Plain items: these actions have no accelerators,
-                        // and from_action would imply a keybinding.
-                        section.add(adw::ShortcutsItem::new(&gettext("Cancel All"), ""));
-                        section.add(adw::ShortcutsItem::new(&gettext("Retry Failed"), ""));
-                        section.add(adw::ShortcutsItem::from_action(
-                            &gettext("Search"),
-                            "app.search",
-                        ));
-                        dialog.add(section);
-                        let section2 =
-                            adw::ShortcutsSection::new(Some(&gettext("General") as &str));
-                        section2.add(adw::ShortcutsItem::from_action(
-                            &gettext("Preferences"),
-                            "app.preferences",
-                        ));
-                        section2.add(adw::ShortcutsItem::new(
-                            &gettext("Close Window"),
-                            "<Control>w",
-                        ));
-                        section2.add(adw::ShortcutsItem::new(&gettext("Quit"), "<Control>q"));
-                        dialog.add(section2);
-                        dialog.present(Some(&s.window));
-                    }
-                })
-                .build()
-        },
-        {
-            let st = Rc::clone(st);
-            let shutdown_requested = Rc::clone(shutdown_requested);
-            gio::ActionEntry::builder("quit")
-                .activate(move |app: &adw::Application, _, _| {
-                    // Explicit Quit must not pass through close-request's
-                    // "hide to background" behavior used for ordinary closes.
-                    if let Some(s) = st.borrow().as_ref().cloned() {
-                        // Claim shutdown synchronously, before yielding to the
-                        // GLib context, so a concurrent close cannot start a
-                        // second task that quits before persistence finishes.
-                        if !begin_shutdown_once(&s.manager, shutdown_requested.as_ref()) {
-                            return;
-                        }
-                        let app = app.clone();
-                        glib::MainContext::default().spawn_local(async move {
-                            // Explicit Quit must feel immediate even though we
-                            // keep the process alive to flush the queue safely.
-                            s.window.set_sensitive(false);
-                            s.window.set_visible(false);
-                            s.manager.finish_async_shutdown().await;
-                            crate::extension_server::purge_handoff_cookies_async().await;
-                            app.quit();
-                        });
-                    } else {
-                        app.quit();
-                    }
-                })
-                .build()
-        },
-        gio::ActionEntry::builder("present")
-            .activate(|app: &adw::Application, _, _| app.activate())
-            .build(),
-    ];
-    app.add_action_entries(entries);
 }
 
 #[cfg(test)]
@@ -1056,56 +471,46 @@ mod tests {
         take_pending_open_files,
     };
     use crate::download::DownloadManager;
-    use gtk4::gio;
-    use gtk4::prelude::*;
 
     fn auto_add_test_settings(
         enabled: bool,
         tag: &str,
     ) -> (crate::settings::AppSettings, std::path::PathBuf) {
         let queue_file =
-            std::env::temp_dir().join(format!("grab-auto-add-{}-{tag}.json", std::process::id()));
+            std::env::temp_dir().join(format!("katch-auto-add-{}-{tag}.json", std::process::id()));
+        let settings_file = std::env::temp_dir().join(format!(
+            "katch-auto-add-settings-{}-{tag}.json",
+            std::process::id()
+        ));
         let _ = std::fs::remove_file(&queue_file);
-        // Cargo test runs this suite serially; isolate the GSettings schema,
-        // memory backend, and persisted queue so no real network transfer starts.
-        // SAFETY: serial test process; no other thread reads these variables
-        // while this setup runs.
+        let _ = std::fs::remove_file(&settings_file);
         unsafe {
-            std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("KATCH_SCHEMA_DIR"));
-            std::env::set_var("GSETTINGS_BACKEND", "memory");
             std::env::set_var("KATCH_QUEUE_FILE", &queue_file);
+            std::env::set_var("KATCH_SETTINGS_FILE", &settings_file);
         }
         let settings = crate::settings::AppSettings::new();
-        settings
-            .set_boolean(crate::settings::key::AUTO_ADD_DOWNLOADS, enabled)
-            .expect("set auto-add preference");
+        settings.set_auto_add_downloads(enabled);
         (settings, queue_file)
     }
 
     #[test]
     fn auto_add_public_direct_handoff_reaches_queue_and_reports_queued() {
         let (settings, queue_file) = auto_add_test_settings(true, "enabled");
-        let manager = DownloadManager::new(settings.clone(),
-        );
+        let manager = DownloadManager::new(settings.clone());
         let uri = "https://example.com/file.zip".parse::<url::Url>().unwrap();
 
         {
-            // Keep the row queued during the assertion; reserve async shutdown
-            // before closing the batch, so the test can prove queueing without
-            // starting a real network transfer.
             let batch = manager.batch_guard();
             assert!(
                 !handoff_should_confirm(true, Some(true), &uri, settings.auto_add_downloads()),
                 "a public direct-file handoff skips confirmation when auto-add is enabled"
             );
-            gtk4::glib::MainContext::default()
-                .block_on(enqueue_direct_handoff(&manager, &uri, None))
+            crate::ui_exec::block_on(enqueue_direct_handoff(&manager, &uri, None))
                 .expect("direct handoff should enqueue");
             assert_eq!(manager.store().n_items(), 1);
             let item = manager
                 .store()
                 .item(0)
-                
                 .expect("the handoff created a download row");
             assert_eq!(item.url(), uri.as_str());
             assert_eq!(item.status(), crate::download::DownloadStatus::Queued);
@@ -1126,8 +531,7 @@ mod tests {
     #[test]
     fn auto_add_disabled_keeps_direct_handoff_behind_confirmation() {
         let (settings, queue_file) = auto_add_test_settings(false, "disabled");
-        let manager = DownloadManager::new(settings.clone(),
-        );
+        let manager = DownloadManager::new(settings.clone());
         let uri = "https://example.com/file.zip".parse::<url::Url>().unwrap();
 
         {
@@ -1142,10 +546,7 @@ mod tests {
                 "a direct URL must not be queued before the user confirms"
             );
 
-            // This is the confirmation dialog's acceptance route: once the
-            // user approves, it invokes the same direct enqueue path as auto-add.
-            gtk4::glib::MainContext::default()
-                .block_on(enqueue_direct_handoff(&manager, &uri, None))
+            crate::ui_exec::block_on(enqueue_direct_handoff(&manager, &uri, None))
                 .expect("a confirmed direct handoff should enqueue");
             assert_eq!(manager.store().n_items(), 1);
             assert!(
@@ -1161,8 +562,7 @@ mod tests {
     #[test]
     fn auto_add_still_requires_confirmation_for_private_direct_handoffs() {
         let (settings, queue_file) = auto_add_test_settings(true, "private");
-        let manager = DownloadManager::new(settings.clone(),
-        );
+        let manager = DownloadManager::new(settings.clone());
         let uri = "http://192.168.1.1/file.zip".parse::<url::Url>().unwrap();
 
         assert!(settings.auto_add_downloads());
@@ -1185,24 +585,21 @@ mod tests {
         dispatch_open_files_or_defer(
             None,
             &pending,
-            vec![gio::File::for_uri("katch://example.com/first.zip")],
+            vec!["katch://example.com/first.zip".to_string()],
         );
         dispatch_open_files_or_defer(
             None,
             &pending,
-            vec![gio::File::for_uri("magnet:?xt=urn:btih:startup-intake")],
+            vec!["https://example.com/second.zip".to_string()],
         );
 
         assert_eq!(pending.borrow().len(), 2);
         let drained = take_pending_open_files(&pending);
         assert_eq!(
-            drained
-                .iter()
-                .map(|file| file.uri().to_string())
-                .collect::<Vec<_>>(),
+            drained,
             vec![
                 "katch://example.com/first.zip".to_string(),
-                "magnet:?xt=urn:btih:startup-intake".to_string(),
+                "https://example.com/second.zip".to_string(),
             ]
         );
         assert!(pending.borrow().is_empty());
@@ -1238,7 +635,7 @@ mod tests {
             "https://example.com/file.zip",
             "http://example.com/file.zip",
             "magnet:?xt=urn:btih:abc",
-            "file:///home/user/x.torrent",
+            "file:///home/user/x.bin",
             "not a uri at all",
         ] {
             assert_eq!(normalize_katch_uri(raw), raw, "input: {raw}");
@@ -1247,15 +644,12 @@ mod tests {
 
     #[test]
     fn bare_grab_scheme_never_panics() {
-        // Produces an unparseable URL that the open handler ignores.
         let out = normalize_katch_uri("katch://");
         assert!(out.parse::<url::Url>().is_err());
     }
 
     #[test]
     fn grab_uri_preserves_http_scheme() {
-        // The original scheme is irretrievably lost if the extension strips
-        // it: an http:// original must not silently become https://.
         assert_eq!(
             normalize_katch_uri("katch://http/example.com/file.zip"),
             "http://example.com/file.zip"
@@ -1272,29 +666,23 @@ mod tests {
 
     #[test]
     fn grab_uri_unicode_prefix_never_panics() {
-        // Multi-byte characters in the host must not panic; they percent-encode.
         let out = normalize_katch_uri("katch://xxxxxx\u{e9}yyy");
         assert_eq!(out, "https://xxxxxx%C3%A9yyy");
     }
 
     #[test]
     fn grab_handoff_confirm_matrix() {
-        // These would enqueue on their own: the dialog must gate them.
         for raw in [
             "https://example.com/file.zip",
             "http://example.com/file.zip",
-            "https://example.com/x.torrent",
+            "https://example.com/x.bin",
         ] {
             let uri = raw.parse::<url::Url>().unwrap();
             assert!(grab_handoff_needs_confirm(&uri), "input: {raw}");
         }
-        // Video pages and stream manifests land on the New Download card,
-        // whose Add button is already the user's confirmation.
         for raw in [
             "https://www.youtube.com/watch?v=x",
             "https://example.com/stream.m3u8",
-            // Unlisted pages take the card too: it probes them with yt-dlp
-            // exactly like a pasted URL, no per-site list involved.
             "https://example.com/room/some_stream",
             "https://example.com/get?id=123",
         ] {
@@ -1317,35 +705,19 @@ mod tests {
         out
     }
 
-    /// One dot-separated prerelease identifier, ordered per semver: numeric
-    /// identifiers compare by value and sort below alphanumeric ones, so
-    /// `beta.10` outranks `beta.2` (a whole-string comparison gets this
-    /// wrong: `'1' < '2'`).
     #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
     enum PreId {
         Num(u64),
         Str(String),
     }
 
-    /// Version tuple for comparison (numeric parts, stable flag, prerelease
-    /// identifiers last).
     fn version_key(v: &str) -> (u32, u32, u32, bool, Vec<PreId>) {
-        // AppStream uses '~' for prereleases (5.6.7~beta.3 < 5.6.7); Cargo uses '-'.
         let (core, suffix) = match v.split_once(['-', '+', '~']) {
             Some((c, s)) => (c, s),
             None => (v, ""),
         };
         let mut parts = core.split('.').map(|p| p.parse().unwrap_or(0));
-        // A stable release outranks its own pre-releases: without the flag,
-        // `4.4.0` and `4.4.0-beta.1` tie and `max_by_key` keeps the beta,
-        // so beta history alongside a stable entry would fail the test below.
-        // The identifiers break ties between pre-releases of the same core
-        // (`4.4.4-beta.2` outranks `4.4.4-beta.1`); without them the older
-        // beta wins the tie and the test below fails.
         let stable = suffix.is_empty();
-        // `stable` already outranks any prerelease at the tuple level, and a
-        // stable-vs-stable comparison never consults the identifiers, so the
-        // empty suffix keeps its single empty identifier with no effect.
         let pre = suffix
             .split('.')
             .map(|id| {
@@ -1373,8 +745,6 @@ mod tests {
         assert_eq!(appstream_release_version("6.2.2"), "6.2.2");
     }
 
-    /// The About dialog (`from_appdata`) shows the newest metainfo release as
-    /// the app version: a Cargo bump without a matching entry ships a stale one.
     #[test]
     fn metainfo_newest_release_matches_package_version() {
         let xml = include_str!("../data/com.dineshdevkota001.katch.metainfo.xml.in");
@@ -1383,26 +753,19 @@ mod tests {
             .max_by_key(|v| version_key(v))
             .expect("at least one release")
             .clone();
-        // Use the same AppStream spelling as the About dialog's release-note lookup.
         assert_eq!(newest, appstream_release_version(env!("CARGO_PKG_VERSION")));
     }
 
-    /// The newest entry must also be first: `from_appdata` reads the leading
-    /// `<release>`, so an out-of-order file shows the wrong version.
     #[test]
     fn metainfo_lists_newest_release_first() {
         let xml = include_str!("../data/com.dineshdevkota001.katch.metainfo.xml.in");
         let versions = metainfo_release_versions(xml);
-        // Normalize AppStream's '~' to Cargo's '-'.
         assert_eq!(
             versions.first().map(|s| s.replace('~', "-")).as_deref(),
             Some(env!("CARGO_PKG_VERSION"))
         );
     }
 
-    /// Prerelease identifiers compare per semver: numeric ones by value, and
-    /// below alphanumeric ones. A whole-string suffix comparison orders
-    /// `beta.10` below `beta.2` (`'1' < '2'`).
     #[test]
     fn version_key_orders_prerelease_identifiers_numerically() {
         assert!(version_key("4.4.4-beta.10") > version_key("4.4.4-beta.2"));
@@ -1415,15 +778,10 @@ mod tests {
 
     #[test]
     fn handoff_should_confirm_respects_auto_add() {
-        // Direct file via grab: needs confirm by default...
         let direct = "https://example.com/file.zip".parse::<url::Url>().unwrap();
         assert!(handoff_should_confirm(true, None, &direct, false));
-        // ...but auto-add skips the dialog.
-        // Mutation: drop the `!auto_add` → this assertion fails.
         assert!(!handoff_should_confirm(true, None, &direct, true));
-        // Non-grab handoffs never confirm (not extension-driven).
         assert!(!handoff_should_confirm(false, None, &direct, false));
-        // Video pages go to the card (its Add button is the confirmation).
         let video = "https://example.com/watch?v=1".parse::<url::Url>().unwrap();
         assert!(!handoff_should_confirm(true, None, &video, false));
     }
@@ -1443,22 +801,16 @@ mod tests {
 
     #[test]
     fn unpaired_extension_direct_handoff_always_confirms() {
-        // Auto-add cannot silently queue an unauthenticated extension POST.
         let direct = "https://example.com/file.zip".parse::<url::Url>().unwrap();
         assert!(handoff_should_confirm(true, Some(false), &direct, true));
         assert!(handoff_should_confirm(true, Some(false), &direct, false));
-        // A paired extension keeps the auto-add shortcut.
         assert!(!handoff_should_confirm(true, Some(true), &direct, true));
-        // Card URLs already require the card's own Add button.
         let video = "https://example.com/watch?v=1".parse::<url::Url>().unwrap();
         assert!(!handoff_should_confirm(true, Some(false), &video, true));
     }
 
     #[test]
     fn handoff_private_host_always_confirms() {
-        // A grab: link at the LAN always asks, even with auto-add on:
-        // any web page can fire grab: links.
-        // Mutation: drop the `private ||` → these assertions fail.
         for raw in [
             "http://192.168.1.1/file.zip",
             "http://10.0.0.9:8080/file.zip",
@@ -1472,7 +824,6 @@ mod tests {
                 "input: {raw}"
             );
         }
-        // Public hosts keep the old behavior: auto-add skips the dialog.
         let public = "https://example.com/file.zip".parse::<url::Url>().unwrap();
         assert!(!handoff_should_confirm(true, None, &public, true));
     }

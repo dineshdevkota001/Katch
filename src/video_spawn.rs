@@ -1073,6 +1073,7 @@ pub(crate) fn discover_ytdlp_output(dest: &Path, after_move: Option<&str>) -> Op
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn process_group_stat_parser_handles_parentheses_in_command_name() {
         assert_eq!(
@@ -1081,6 +1082,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn process_group_quiescence_escalates_through_the_leader_pidfd() {
         let mut command = tokio::process::Command::new("sh");
@@ -1135,6 +1137,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn process_group_scan_observes_the_current_process() {
         // SAFETY: getpgrp has no preconditions and only returns the caller's process-group ID.

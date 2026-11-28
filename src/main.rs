@@ -21,8 +21,6 @@ mod engine_msg;
 mod event_nonce;
 mod extension_server;
 mod file_names;
-mod inline_add;
-mod inline_gallery;
 mod install_help;
 mod install_progress;
 mod live_capture_state;
@@ -38,28 +36,25 @@ mod manifest_writer;
 mod media_types;
 mod mp4_reader;
 mod net_types;
-mod picker_context;
-mod preferences;
+mod qt_bridge;
 mod referrer;
 mod runtime;
 mod settings;
 mod staged_file;
 mod subprocess_proxy;
 mod ui_exec;
-mod ui_util;
-mod xdg;
+mod ui_logic;
 mod update_cache;
-// gallery-dl: image galleries + fallback video downloads.
+mod xdg;
 mod gallery_argv;
 mod gallery_card;
-mod gallery_grid;
+mod inline_gallery;
 #[cfg(test)]
 mod gallery_integration_tests;
 mod gallery_probe;
 mod gallery_progress;
 mod gallery_runner;
 mod gallery_tools;
-// Video-page extraction + resolver worker: card, prefs, queue and engine entry.
 mod video;
 mod video_argv;
 mod video_cache;
@@ -75,20 +70,14 @@ mod video_staging;
 mod video_tools;
 mod video_types;
 mod window;
-mod window_rows;
+#[cfg(test)]
+mod window_tests;
 
-use gtk4::gio::prelude::*;
-use gtk4::{gio, glib};
-use libadwaita as adw;
+use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QUrl};
 
 pub const APP_ID: &str = "com.dineshdevkota001.katch";
 
-/// Metainfo catalog for About, embedded: `from_appdata` reads GResource paths, and OUT_DIR is absent at runtime.
-static GRESOURCE_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/katch.gresource"));
-
-/// Locale for translated UI: compiled .mo under prefix or KATCH_LOCALEDIR override; missing catalogs fall back to English.
 fn init_locale() {
-    // First existing dir wins (override, Flatpak /app, build prefix); missing dir falls back to English.
     let compiled = env!("KATCH_LOCALEDIR").to_string();
     let dir = std::env::var("KATCH_LOCALEDIR")
         .ok()
@@ -100,60 +89,11 @@ fn init_locale() {
     gettextrs::textdomain("katch").ok();
 }
 
-/// Whether `dir` provides our schema via explicit source (never the cached process-wide default).
-fn schema_in_dir(dir: &str) -> bool {
-    gio::SettingsSchemaSource::from_directory(dir, None::<&gio::SettingsSchemaSource>, true)
-        .ok()
-        .and_then(|source| source.lookup(APP_ID, false))
-        .is_some()
-}
-
-fn ensure_schema_dir() {
-    // Preset dir honored only if it provides our schema, else fall through to our install tree.
-    if let Some(preset) = std::env::var_os("GSETTINGS_SCHEMA_DIR")
-        && preset.to_string_lossy().split(':').any(schema_in_dir)
-    {
-        return;
-    }
-    // Compile-time dir exists only for `cargo run`; fallback is the install tree of this binary (tarball works anywhere).
-    let mut candidates = vec![env!("KATCH_SCHEMA_DIR").to_string()];
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(prefix) = exe.parent().and_then(|b| b.parent())
-    {
-        candidates.push(
-            prefix
-                .join("share/glib-2.0/schemas")
-                .to_string_lossy()
-                .into_owned(),
-        );
-    }
-    if let Some(dir) = candidates
-        .into_iter()
-        .find(|d| std::path::Path::new(&format!("{d}/gschemas.compiled")).exists())
-    {
-        // SAFETY: no other thread can observe or mutate the environment here.
-        // The edition-2024 `set_var` contract is about thread visibility, not
-        // GSettings: the tokio runtime (the only thread spawner) is created
-        // lazily via `OnceLock` on first use, which happens after startup.
-        unsafe { std::env::set_var("GSETTINGS_SCHEMA_DIR", dir) };
-    }
-}
-
-fn main() -> glib::ExitCode {
-    // Schema dir first: the schema may not be in the default source
-    // (tarball/uninstalled run).
-    ensure_schema_dir();
+fn main() {
     tracing_subscriber::fmt::init();
     backend_debug::init();
-    // Register before dialogs open; corrupt bundle only loses release notes (About guards the missing case).
-    if let Ok(res) = gio::Resource::from_data(&glib::Bytes::from_static(GRESOURCE_DATA)) {
-        gio::resources_register(&res);
-    }
     init_locale();
-    // Warm the one-shot `--impersonate` support probe before anything spawns
-    // yt-dlp, but only when the user picked a browser: with impersonation
-    // off (yt-dlp default) the flag never enters any argv, so the probe is
-    // pure startup cost.
+
     if !crate::settings::AppSettings::new()
         .impersonate_browser()
         .is_empty()
@@ -164,10 +104,6 @@ fn main() -> glib::ExitCode {
             video_tools::ytdlp_supports_impersonation(&bin).await;
         });
     }
-
-    // Warm cached version checks off the GTK thread. Deno prewarming only
-    // checks existing candidates; unlike ensure_deno(), it never installs or
-    // downloads a runtime as a side effect of application startup.
     runtime::tokio_rt().spawn(async {
         if let Ok(Ok(bin)) = runtime::tokio_rt()
             .spawn_blocking(video_tools::resolve_ytdlp)
@@ -180,11 +116,18 @@ fn main() -> glib::ExitCode {
         video_tools::prewarm_deno_probe().await;
     });
 
-    let app = adw::Application::builder()
-        .application_id(APP_ID)
-        .flags(gio::ApplicationFlags::HANDLES_OPEN)
-        .build();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    application::start();
+    application::open_arguments(args);
 
-    application::setup(&app);
-    app.run()
+    let mut app = QGuiApplication::new();
+    let mut engine = QQmlApplicationEngine::new();
+    if let Some(engine) = engine.as_mut() {
+        engine.load(&QUrl::from(
+            "qrc:/qt/qml/com/dineshdevkota001/katch/qml/Main.qml",
+        ));
+    }
+    if let Some(app) = app.as_mut() {
+        app.exec();
+    }
 }

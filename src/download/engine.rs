@@ -834,7 +834,7 @@ impl DownloadManager {
                         this.video_sources.borrow_mut().insert(
                             id,
                             crate::media_types::VideoSource::Page {
-                                page_url: url.clone(),
+                                page_url: item.url(),
                                 media_url: None,
                                 expires_at: None,
                                 quality: this.settings.video_quality(),

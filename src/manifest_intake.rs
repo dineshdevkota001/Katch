@@ -353,10 +353,11 @@ pub(crate) fn supports(raw_url: &str) -> bool {
         .is_some_and(|url| is_native_manifest_candidate(&url, ManifestTransportPolicy::HttpsOnly))
 }
 
+#[cfg(test)]
 pub(crate) use crate::manifest_plan::preferred_choice_index;
-pub(crate) use crate::manifest_types::{
-    ManifestAudioChoice, ManifestChoice, ManifestLookup, NativeManifest,
-};
+pub(crate) use crate::manifest_types::{ManifestLookup, NativeManifest};
+#[cfg(test)]
+pub(crate) use crate::manifest_types::{ManifestAudioChoice, ManifestChoice};
 
 /// Preview a candidate HLS/DASH manifest anonymously, or with a live extension
 /// handoff jar when one is staged for the URL.

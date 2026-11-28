@@ -14,7 +14,6 @@ use std::time::{Duration, Instant, SystemTime};
 
 mod cancellation;
 mod deletion;
-pub(crate) use deletion::TrashOperationGuard;
 mod engine;
 mod queue_persistence;
 mod queue_restore;
@@ -142,10 +141,7 @@ use crate::download_fetch::truncate_to_prefix;
 pub use crate::download_intake::normalize_url;
 /// Facade: network options + proxy/client plumbing lives in
 /// [`download_net`](crate::download_net); re-exports keep `crate::download::X` working.
-pub use crate::download_net::{
-    DownloadOptions, PROXY_MODE_MANUAL, proxy_mode_index, proxy_mode_labels, proxy_mode_value,
-    proxy_type_index, proxy_type_labels, proxy_type_value,
-};
+pub use crate::download_net::DownloadOptions;
 /// Facade: segmented-piece math lives in [`download_pieces`](crate::download_pieces)
 /// now (no re-exports: the engine consumes it here, tests import it directly).
 use crate::download_pieces::BLOCK_CELLS;

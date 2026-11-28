@@ -5,6 +5,7 @@ src/download/engine.rs
 src/download/scheduler.rs
 src/download/deletion.rs
 src/download/queue_restore.rs
+src/download_cli.rs
 src/download_fetch.rs
 src/download_intake.rs
 src/download_net.rs
@@ -12,11 +13,11 @@ src/download_rate.rs
 src/download_store.rs
 src/install_help.rs
 src/install_progress.rs
-src/inline_add.rs
 src/inline_gallery.rs
 src/manifest_intake.rs
 src/manifest_plan.rs
-src/preferences.rs
+src/qt_bridge.rs
+src/ui_logic.rs
 src/video.rs
 src/video_prefs.rs
 src/video_probe.rs
@@ -26,7 +27,10 @@ src/video_spawn.rs
 src/video_staging.rs
 src/video_tools.rs
 src/video_argv.rs
-src/window.rs
-src/window_rows.rs
+qml/Main.qml
+qml/DownloadsPage.qml
+qml/DownloadRow.qml
+qml/AddPage.qml
+qml/SettingsPage.qml
 data/com.dineshdevkota001.katch.desktop.in
 data/com.dineshdevkota001.katch.metainfo.xml.in

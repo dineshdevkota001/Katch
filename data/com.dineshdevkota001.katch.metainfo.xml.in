@@ -8,7 +8,7 @@
   <description>
     <p>
       Queue, pause, resume and monitor file downloads with smart
-      auto-resume and segmented transfers,
+      auto-resume through aria2c (wget fallback),
       all in a native KDE interface.
     </p>
     <p>

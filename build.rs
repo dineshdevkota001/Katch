@@ -1,78 +1,21 @@
-fn main() {
-    println!("cargo:rerun-if-changed=data/com.dineshdevkota001.katch.gschema.xml");
-    println!("cargo:rerun-if-changed=data/katch.gresource.xml");
-    println!("cargo:rerun-if-env-changed=KATCH_METAINFO_FILE");
-    println!("cargo:rustc-env=KATCH_VERSION={}", env!("CARGO_PKG_VERSION"));
-    let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    let schema_dir = out_dir.join("katch-schemas/glib-2.0/schemas");
-    let _ = std::fs::create_dir_all(&schema_dir);
+use cxx_qt_build::{CxxQtBuilder, QmlModule};
 
-    let src = std::path::Path::new("data/com.dineshdevkota001.katch.gschema.xml");
-    if src.exists() {
-        let dst = schema_dir.join("com.dineshdevkota001.katch.gschema.xml");
-        if std::fs::copy(src, &dst).is_ok() {
-            let status = std::process::Command::new("glib-compile-schemas")
-                .arg(&schema_dir)
-                .status();
-            if !matches!(status, Ok(s) if s.success()) {
-                eprintln!(
-                    "cargo:warning=glib-compile-schemas failed; run with GSETTINGS_SCHEMA_DIR pointing at compiled schemas"
-                );
-            }
-        }
-    }
-    println!("cargo:rustc-env=KATCH_SCHEMA_DIR={}", schema_dir.display());
-    // About dialog reads name/version/notes from the metainfo via
-    // from_appdata, which needs a GResource path. The bundle is embedded
-    // into the binary with include_bytes!, so a failure here must fail the
-    // build loudly instead of shipping an About dialog that aborts on open.
-    let manifest_dir = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let metainfo_file = std::env::var_os("KATCH_METAINFO_FILE")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| manifest_dir.join("data/com.dineshdevkota001.katch.metainfo.xml.in"));
-    println!("cargo:rerun-if-changed={}", metainfo_file.display());
-    let metainfo_parent = metainfo_file
-        .parent()
-        .expect("AppStream metainfo path must have a parent directory");
-    let metainfo_name = metainfo_file
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .expect("AppStream metainfo filename must be UTF-8");
-    let resource_template = std::fs::read_to_string(manifest_dir.join("data/katch.gresource.xml"))
-        .expect("could not read the GResource manifest");
-    let source_entry = "data/com.dineshdevkota001.katch.metainfo.xml.in";
-    assert_eq!(
-        resource_template.matches(source_entry).count(),
-        1,
-        "GResource manifest must contain exactly one AppStream metainfo entry"
-    );
-    let resource_manifest = out_dir.join("katch.gresource.xml");
-    std::fs::write(
-        &resource_manifest,
-        resource_template.replace(source_entry, metainfo_name),
-    )
-    .expect("could not write the generated GResource manifest");
-    let gresource = out_dir.join("katch.gresource");
-    let res_status = std::process::Command::new("glib-compile-resources")
-        // The translated AppStream file is generated outside the source tree,
-        // so its directory must be searched first. Keep the manifest root as
-        // a second source directory so future GResource entries using
-        // source-relative paths continue to resolve.
-        .arg("--sourcedir")
-        .arg(metainfo_parent)
-        .arg("--sourcedir")
-        .arg(&manifest_dir)
-        .arg("--target")
-        .arg(&gresource)
-        .arg(&resource_manifest)
-        .current_dir(&manifest_dir)
-        .status();
-    if !matches!(res_status, Ok(s) if s.success()) {
-        panic!("glib-compile-resources failed; cannot embed About dialog metainfo");
-    }
-    // Installed message catalogs live under $prefix/share/locale; the
-    // meson build passes it as KATCH_PREFIX, dev/test builds fall back to
-    // the source po/ dir at runtime (no .mo there, so gettext is a no-op).
+fn main() {
+    println!("cargo:rerun-if-env-changed=KATCH_PREFIX");
+    CxxQtBuilder::new()
+        .qml_module(QmlModule {
+            uri: "com.dineshdevkota001.katch",
+            rust_files: &["src/qt_bridge.rs"],
+            qml_files: &[
+                "qml/Main.qml",
+                "qml/DownloadsPage.qml",
+                "qml/DownloadRow.qml",
+                "qml/AddPage.qml",
+                "qml/SettingsPage.qml",
+            ],
+            ..Default::default()
+        })
+        .build();
     let prefix = std::env::var("KATCH_PREFIX").unwrap_or_else(|_| "/usr".to_string());
     println!(
         "cargo:rustc-env=KATCH_LOCALEDIR={}/share/locale",

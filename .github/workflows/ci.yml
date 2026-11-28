@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   # Style-only signal in ~1 minute, no system deps: rustfmt needs
-  # neither the Fedora container nor the GTK stack.
+  # neither the Fedora container nor the Qt/Kirigami stack.
   fmt:
     runs-on: ubuntu-latest
     steps:
@@ -36,13 +36,12 @@ jobs:
       - run: cargo fmt --check
   check:
     runs-on: ubuntu-latest
-    # ubuntu-latest ships GTK 4.14 / libadwaita 1.4, but the gtk4 (v4_18)
-    # and libadwaita (v1_8) crate features need system libs >= 4.18 / 1.8,
-    # so run inside Fedora instead of on the host runner.
+    # Kirigami/Qt 6 devel packages are current on Fedora; run inside
+    # Fedora instead of on the host runner.
     container: fedora:44
     steps:
       - name: Install system dependencies
-        run: dnf install -y git gcc pkg-config gtk4-devel libadwaita-devel gettext meson ninja-build appstream desktop-file-utils python3 python3-pip python3-requests ffmpeg-free xorg-x11-server-Xvfb
+        run: dnf install -y git gcc gcc-c++ cmake extra-cmake-modules pkg-config kf6-kirigami-devel kf6-kirigami-addons-devel qt6-qtdeclarative-devel qt6-qtbase-devel qt6-qtbase-private-devel aria2 wget gettext meson ninja-build appstream desktop-file-utils python3 python3-pip python3-requests ffmpeg-free
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # No job pushes or fetches; don't persist the token in git config.
@@ -78,9 +77,7 @@ jobs:
           meson compile -C build-metadata
           meson test -C build-metadata --print-errorlogs
       - run: cargo clippy --all-targets -- -D warnings
-      # Serial: the suite shares one glib default MainContext across test
-      # threads, and glib futures are bound to their spawning thread, so
-      # parallel runs abort when one test's loop polls another's source.
+      # Serial: UI-executor tasks and the download manager are thread-local.
       # --nocapture: show SKIP messages from gallery integration tests
       # (they skip gracefully when the port is busy or gallery-dl itself
       # errors internally; KATCH_REQUIRE_GALLERY_DL=1 turns skips into failures).
@@ -89,33 +86,6 @@ jobs:
       # Both external-tool gates are mandatory in CI and may skip locally.
       # To enforce both gates locally: KATCH_REQUIRE_GALLERY_DL=1 KATCH_REQUIRE_FFMPEG_MANIFEST=1 cargo test
       - run: KATCH_REQUIRE_GALLERY_DL=1 KATCH_REQUIRE_FFMPEG_MANIFEST=1 cargo test -- --test-threads=1 --nocapture
-      # Display-dependent picker and queue-view regressions are #[ignore]d
-      # for the plain run. Xvfb supplies a display for both test filters.
-      # The trailing grep guards the ignore: zero matching tests would exit 0.
-      - name: UI tests (Xvfb)
-        run: |
-          set -o pipefail
-          Xvfb :99 -screen 0 1280x800x24 &
-          for _ in $(seq 1 20); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.5; done
-          # Fail at the readiness check, not later in cargo test, if it never came up.
-          test -S /tmp/.X11-unix/X99
-          export DISPLAY=:99
-          export GSK_RENDERER=cairo
-          # GTK initialization is thread-bound. Keep each ignored UI test
-          # in its own process because the Rust test harness changes workers.
-          cargo test picker_grid -- --ignored --test-threads=1 --nocapture | tee /tmp/ui-tests.log
-          cargo test playlist_and_torrent_picker_wait_for_confirmation -- --ignored --test-threads=1 --nocapture | tee -a /tmp/ui-tests.log
-          cargo test queue_row_resynced_after_picker_returns_to_form -- --ignored --test-threads=1 --nocapture | tee -a /tmp/ui-tests.log
-          cargo test status_views_use_gnome_adaptive_view_switcher -- --ignored --test-threads=1 --nocapture | tee -a /tmp/ui-tests.log
-          cargo test expandable_playlist_group_row_exposes_only_remove_and_open_folder -- --ignored --test-threads=1 --nocapture | tee -a /tmp/ui-tests.log
-          cargo test expandable_playlist_group_row_shows_trash_only_for_a_finished_owner -- --ignored --test-threads=1 --nocapture | tee -a /tmp/ui-tests.log
-          cargo test add_card_install_button_is_retained_for_progress -- --ignored --test-threads=1 --nocapture | tee -a /tmp/ui-tests.log
-          cargo test progress_strip_is_attached_to_the_button_and_removed_on_finish -- --ignored --test-threads=1 --nocapture | tee -a /tmp/ui-tests.log
-          grep -Eq 'test result: ok\. [1-9][0-9]* passed' /tmp/ui-tests.log
-          # A stray Gtk-CRITICAL (e.g. the measure flood from the drawn
-          # warnings while the picker streams entries) must fail the step,
-          # not just scroll past in the log.
-          ! grep -q "Gtk-CRITICAL" /tmp/ui-tests.log
   # The release artifacts build with the Flatpak SDK's rust-stable
   # extension (Rust 1.98.0), not with latest stable. Compile once with the
   # MSRV so a dependency bump cannot land a lockfile that only builds on
@@ -125,7 +95,7 @@ jobs:
     container: fedora:44
     steps:
       - name: Install system dependencies
-        run: dnf install -y git gcc pkg-config gtk4-devel libadwaita-devel gettext
+        run: dnf install -y git gcc gcc-c++ cmake extra-cmake-modules pkg-config kf6-kirigami-devel kf6-kirigami-addons-devel qt6-qtdeclarative-devel qt6-qtbase-devel qt6-qtbase-private-devel aria2 wget gettext
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # No job pushes or fetches; don't persist the token in git config.

@@ -21,8 +21,7 @@ cargo_sh = files('build-aux/cargo.sh')
 
 subdir('po')
 
-# Install and embed the same translated AppStream document. The About dialog
-# reads this metadata from the GResource compiled by build.rs.
+# Install the translated AppStream document.
 appstream_metainfo = i18n.merge_file(
   input: 'data/com.dineshdevkota001.katch.metainfo.xml.in',
   output: 'com.dineshdevkota001.katch.metainfo.xml',
@@ -36,7 +35,6 @@ subdir('data')
 subdir('src')
 
 gnome.post_install(
-  glib_compile_schemas: true,
   gtk_update_icon_cache: true,
   update_desktop_database: true,
 )

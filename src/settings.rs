@@ -190,7 +190,7 @@ impl AppSettings {
         }
     }
 
-    /// GSettings-style key lookup used by leftover GTK UI and tests.
+    /// GSettings-style key lookup used by tests and the settings store.
     pub fn boolean(&self, key: &str) -> bool {
         match key {
             key::RESTRICT_FILENAMES => self.restrict_filenames(),
@@ -209,7 +209,7 @@ impl AppSettings {
         }
     }
 
-    /// GSettings-style key lookup used by leftover GTK UI and tests.
+    /// GSettings-style key lookup used by tests and the settings store.
     pub fn string(&self, key: &str) -> String {
         match key {
             key::DOWNLOAD_DIR => self.download_dir(),
@@ -229,7 +229,7 @@ impl AppSettings {
         }
     }
 
-    /// GSettings-style key lookup used by leftover GTK UI and tests.
+    /// GSettings-style key lookup used by tests and the settings store.
     pub fn int(&self, key: &str) -> i32 {
         match key {
             key::MAX_CONCURRENT => self.max_concurrent(),
@@ -241,8 +241,7 @@ impl AppSettings {
         }
     }
 
-    /// No-op stand-in for `gio::Settings::bind`. GTK UI files still call this
-    /// until they are deleted; engines never depend on it.
+    /// No-op stand-in kept so existing tests can still bind settings keys.
     pub fn bind<T>(&self, _key: &str, _object: &T, _property: &str) -> SettingsBind {
         SettingsBind
     }

@@ -45,7 +45,7 @@ jobs:
       # build. Only this layer is cached; the build itself stays
       # --force-clean. `flatpak install` below stays as-is: on a cache
       # hit it is a fast no-op (or small delta refresh).
-      - name: Cache GNOME SDK and Platform
+      - name: Cache KDE SDK and Platform
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -74,12 +74,12 @@ jobs:
         timeout-minutes: 20
         run: sudo apt-get install -y -qq flatpak flatpak-builder python3
 
-      - name: Install GNOME SDK and Platform
+      - name: Install KDE SDK and Platform
         timeout-minutes: 25
         run: |
           RUNTIME=$(python3 -c "import json; print(json.load(open('build-aux/com.dineshdevkota001.katch.json'))['runtime-version'])")
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y flathub "org.gnome.Platform//$RUNTIME" "org.gnome.Sdk//$RUNTIME"
+          flatpak install --user -y flathub "org.kde.Platform//$RUNTIME" "org.kde.Sdk//$RUNTIME" "org.freedesktop.Sdk.Extension.rust-stable//26.08"
 
       - name: Regenerate vendored cargo sources
         run: python3 build-aux/gen-cargo-sources.py

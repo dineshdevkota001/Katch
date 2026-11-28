@@ -1,29 +1,28 @@
-# Contributing to Grab
+# Contributing to Katch
 
 ## Architecture
 
-Single-binary GTK 4 / libadwaita app (`src/`):
+Single-binary Kirigami/QML app with a Rust engine (`src/`):
 
 | File | Role |
 |------|------|
-| `main.rs` | Entry point, GSettings schema dir bootstrap |
-| `application.rs` | Lifecycle (`startup`/`activate`/`open`/`shutdown`), actions, accels, About/Shortcuts dialogs |
-| `window.rs` | Main window (header bar, `ViewStack` empty/list, failure `Banner`), New Download dialog |
-| `download.rs` | `DownloadManager`: queue, tokio engine (`EngineMsg` channel), pause/resume/cancel/retry, atomic JSON persistence |
-| `preferences.rs` | `AdwPreferencesDialog` bound to GSettings |
+| `main.rs` | Qt/QML entry point |
+| `application.rs` | Lifecycle, URI handoff, extension bridge |
+| `qt_bridge.rs` | cxx-qt models (`QueueModel`, `AddController`, `SettingsStore`, `AppController`) |
+| `qml/` | Kirigami window, queue, add-download, settings |
+| `download.rs` | `DownloadManager`: queue, tokio engines (`EngineMsg` channel), pause/resume/cancel/retry, atomic JSON persistence |
+| `download_cli.rs` | aria2c/wget file downloads |
+| `settings.rs` | JSON settings under `$XDG_CONFIG_HOME/katch/` |
 
 Threading rule: network I/O runs on a dedicated tokio runtime and only sends
-`EngineMsg` over a channel; every GTK touch happens in `glib::spawn_future_local`
-(main thread). GSettings keys live in `data/com.dineshdevkota001.katch.gschema.xml`.
+`EngineMsg` over a channel; UI work is polled on the Qt thread via `ui_exec`.
 
 ## Commands
 
 ```bash
 cargo fmt --check          # must be clean
 cargo clippy --all-targets -- -D warnings   # must be zero warnings
-cargo test -- --test-threads=1   # serial: parallel runs abort when one
-                                  # test's loop polls another's glib source
-                                  # (thread-bound futures, shared context)
+cargo test -- --test-threads=1   # serial: the UI executor is thread-local
 ```
 
 Disk cleanup: `target/` and `build/` are safe to delete anytime (regenerable).
@@ -34,10 +33,8 @@ CI (`.github/workflows/ci.yml`) runs all three on push/PR.
 
 ## UI changes
 
-Follow the GNOME HIG: `AdwApplicationWindow` + `HeaderBar`, `AdwPreferencesDialog`
-for settings, symbolic icons with tooltips *and* accessible labels, `AdwToast`
-(+ Undo) for reversible actions, `AdwBanner` for persistent states. See
-the HIG: <https://developer.gnome.org/hig/>.
+Use Kirigami pages and FormCard settings. Keep the existing gettext catalog
+(`katch`); QML strings go through `App.i18n(...)`.
 
 ## Releases (maintainers, Flatpak-only)
 
@@ -48,22 +45,4 @@ python3 build-aux/gen-cargo-sources.py
 # 3. Smoke-test locally if you like (incremental, no force-clean, no bundle):
 flatpak run org.flatpak.Builder --user --install \
   build build-aux/com.dineshdevkota001.katch.json
-flatpak run com.dineshdevkota001.katch --help
-# 4. Publish the release; CI (.github/workflows/flatpak.yml) clean-builds
-#    the bundle from the tag and attaches Katch.flatpak itself:
-gh release create <tag> --title "Grab <tag>" --notes "..."
-# Rebuild/attach again later without a new release:
-gh workflow run flatpak.yml -f tag=<tag>
-```
-
-## Test builds (no local building)
-
-Need a bundle from a branch to try out? Build it in CI, download the
-artifact — no `--force-clean`, nothing touches releases:
-
-```bash
-gh workflow run flatpak-test.yml -f ref=<branch>
-# then: Actions tab -> Flatpak test bundle run -> Artifacts -> Katch.flatpak
-# (kept 14 days; runners are ephemeral, so speed comes from the SDK cache)
-# Pull requests touching code/data/packaging build one automatically.
 ```
