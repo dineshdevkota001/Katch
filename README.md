@@ -1,10 +1,5 @@
 # Katch
 
-<p align="center">
-  <a href="https://flatpark.org/apps/com.dineshdevkota001.katch/"><img src="assets/badges/get-it-on-flatpark.svg" alt="Get it on FlatPark" height="56"></a>
-  <a href="https://github.com/Linuxuser67/Grab/releases/latest"><img src="assets/badges/github-releases.svg" alt="Download the latest stable release from GitHub" height="56"></a>
-</p>
-
 **A download manager for KDE.**
 
 Download files, videos, music, image galleries, and live streams from one focused app.
